@@ -1,9 +1,10 @@
 // Satu pertandingan penuh lewat WebSocket. Jalankan server dulu, lalu: node e2e.mjs [url]
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 
 const url = process.argv[2] ?? 'ws://localhost:3000/ws'
-const source = readFileSync(new URL('./src/questions.rs', import.meta.url), 'utf8')
+const dir = new URL('./src/questions/', import.meta.url)
+const source = readdirSync(dir).map((f) => readFileSync(new URL(f, dir), 'utf8')).join('\n')
 const answers = Object.fromEntries(
   [...source.matchAll(/title: "(.*?)",[\s\S]*?answer: "(.*?)",\r?\n/g)].map((m) => [m[1], m[2]]),
 )
@@ -58,7 +59,7 @@ late.send({ type: 'join', code, name: 'Fajar' })
 assert.match((await late.until(type('error'))).message, /full/)
 
 a.send({ type: 'start' })
-for (let round = 1; round <= 5; round++) {
+for (let round = 1; round <= 6; round++) {
   const [sa] = await Promise.all([a.until(state('playing', round)), b.until(state('playing', round))])
   assert.equal(sa.result, null, 'jawaban bocor saat ronde berjalan')
   assert.ok(!JSON.stringify(sa).includes(token), 'token lawan bocor')
@@ -85,10 +86,10 @@ for (let round = 1; round <= 5; round++) {
   assert.ok((await winner.until(type('verdict'))).verdict.correct, sa.question.title)
   const over = await a.until(state('break', round))
   assert.equal(over.result.winner, round % 2 ? 'Ridho' : 'Bima')
-  console.log(`ronde ${round} ok: ${sa.question.title}`)
+  console.log(`ronde ${round} ok: ${sa.question.database}, ${sa.question.title}`)
 }
 const end = await a.until(state('finished'))
-assert.deepEqual(end.players.map((p) => p.score), [3, 2, 0, 0])
+assert.deepEqual(end.players.map((p) => p.score), [3, 3, 0, 0])
 
 b.send({ type: 'start' })
 assert.deepEqual((await a.until(state('playing', 1))).players.map((p) => p.score), [0, 0, 0, 0])

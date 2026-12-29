@@ -2,7 +2,7 @@ mod judge;
 mod questions;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, LazyLock, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
@@ -16,24 +16,38 @@ use axum::{
     response::Response,
     routing::get,
 };
-use rand::RngExt;
+use rand::{RngExt, seq::SliceRandom};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, mpsc};
 
 use judge::judge;
-use questions::QUESTIONS;
+use questions::{DATABASES, Pick};
 
 const BREAK_TIME: Duration = Duration::from_secs(10);
 const RECONNECT_TIME: Duration = Duration::from_secs(30);
 const SUBMIT_GAP: Duration = Duration::from_millis(500);
 /// Satu pertandingan berisi satu soal acak dari setiap level.
-const LEVELS: u8 = 5;
+const LEVELS: u8 = 6;
 const MIN_PLAYERS: usize = 2;
 const MAX_PLAYERS: usize = 5;
 const MAX_ROOMS: usize = 500;
 
-static TABLES: LazyLock<Vec<Value>> = LazyLock::new(judge::tables);
+/// Soal dalam bentuk yang dikirim ke browser, dihitung sekali saat server mulai.
+static VIEWS: LazyLock<HashMap<Pick, Value>> = LazyLock::new(|| {
+    let tables: Vec<_> = DATABASES.iter().map(judge::tables).collect();
+    Pick::all()
+        .map(|p| {
+            let q = p.question();
+            let view = json!({
+                "title": q.title, "prompt": q.prompt, "level": q.level,
+                "seconds": round_time(q.level).as_secs(), "ordered": q.ordered,
+                "expected": judge::expected(p), "database": p.db().name, "tables": tables[p.db],
+            });
+            (p, view)
+        })
+        .collect()
+});
 
 type Tx = mpsc::UnboundedSender<String>;
 
@@ -85,7 +99,7 @@ struct Room {
     code: String,
     players: Vec<Player>,
     status: Status,
-    deck: Vec<usize>,
+    deck: Vec<Pick>,
     round: usize,
     deadline: Instant,
     /// Naik setiap ganti fase, supaya timer dan penilaian lama diabaikan.
@@ -102,19 +116,12 @@ impl Room {
     }
 
     fn broadcast(&self) {
-        let question = (self.status != Status::Lobby).then(|| {
-            let q = &QUESTIONS[self.deck[self.round]];
-            json!({
-                "title": q.title, "prompt": q.prompt, "level": q.level,
-                "seconds": round_time(q.level).as_secs(),
-                "ordered": q.ordered, "expected": judge::expected(q),
-            })
-        });
+        let question = (self.status != Status::Lobby).then(|| &VIEWS[&self.deck[self.round]]);
         // Jawaban hanya dikirim setelah ronde selesai.
         let result = self.result.as_ref().map(|r| {
             json!({
                 "winner": r.winner, "sql": r.sql,
-                "answer": QUESTIONS[self.deck[self.round]].answer,
+                "answer": self.deck[self.round].question().answer,
             })
         });
         let players: Vec<_> = self
@@ -135,6 +142,8 @@ impl Room {
 
 struct App {
     rooms: Mutex<HashMap<String, Room>>,
+    /// Soal yang sudah keluar di semua room, supaya pertandingan berikutnya dapat soal baru.
+    seen: Mutex<HashSet<Pick>>,
     /// Membatasi query yang berjalan bersamaan.
     judges: Semaphore,
 }
@@ -169,14 +178,34 @@ fn new_code() -> String {
     (0..5).map(|_| CHARS[rng.random_range(0..CHARS.len())] as char).collect()
 }
 
-fn new_deck() -> Vec<usize> {
-    let mut rng = rand::rng();
+/// Satu soal per level, masing-masing dari database yang berbeda.
+fn random_deck(rng: &mut impl RngExt, seen: &HashSet<Pick>) -> Vec<Pick> {
+    let mut order: Vec<usize> = (0..DATABASES.len()).collect();
+    order.shuffle(rng);
     (1..=LEVELS)
-        .map(|level| {
-            let pool: Vec<usize> = (0..QUESTIONS.len()).filter(|&i| QUESTIONS[i].level == level).collect();
+        .zip(order)
+        .map(|(level, db)| {
+            let mut pool: Vec<Pick> = Pick::all().filter(|p| p.db == db && p.question().level == level).collect();
+            if pool.iter().any(|p| !seen.contains(p)) {
+                pool.retain(|p| !seen.contains(p));
+            }
             pool[rng.random_range(0..pool.len())]
         })
         .collect()
+}
+
+/// Mencari susunan tanpa soal yang sudah pernah keluar. Kalau bank soal habis, mulai dari awal.
+fn new_deck(seen: &mut HashSet<Pick>) -> Vec<Pick> {
+    let mut rng = rand::rng();
+    let fresh = (0..500)
+        .map(|_| random_deck(&mut rng, seen))
+        .find(|deck| deck.iter().all(|p| !seen.contains(p)));
+    let deck = fresh.unwrap_or_else(|| {
+        seen.clear();
+        random_deck(&mut rng, seen)
+    });
+    seen.extend(&deck);
+    deck
 }
 
 /// Memulai fase baru dan menjadwalkan akhirnya.
@@ -206,7 +235,7 @@ fn enter_phase(app: &Shared, room: &mut Room, status: Status, time: Duration) {
 fn start_round(app: &Shared, room: &mut Room) {
     room.result = None;
     room.players.iter_mut().for_each(|p| p.attempts = 0);
-    let time = round_time(QUESTIONS[room.deck[room.round]].level);
+    let time = round_time(room.deck[room.round].question().level);
     enter_phase(app, room, Status::Playing, time);
 }
 
@@ -229,7 +258,7 @@ fn sit(room: &mut Room, name: String, tx: &Tx) -> Seat {
 }
 
 fn welcome(room: &Room, token: &str, tx: &Tx) -> Seat {
-    send(Some(tx), json!({ "type": "joined", "code": room.code, "token": token, "tables": *TABLES }));
+    send(Some(tx), json!({ "type": "joined", "code": room.code, "token": token }));
     room.broadcast();
     Seat { code: room.code.clone(), token: token.into() }
 }
@@ -291,7 +320,7 @@ fn start(app: &Shared, seat: &Seat) -> Result<(), &'static str> {
     if room.players.iter().filter(|p| p.tx.is_some()).count() < MIN_PLAYERS {
         return Err("Wait for at least one more player.");
     }
-    room.deck = new_deck();
+    room.deck = new_deck(&mut app.seen.lock().unwrap_or_else(|e| e.into_inner()));
     room.round = 0;
     room.players.iter_mut().for_each(|p| p.score = 0);
     start_round(app, room);
@@ -302,7 +331,7 @@ async fn submit(app: &Shared, seat: &Seat, sql: String, tx: &Tx) {
     let (phase, question) = {
         let rooms = app.rooms();
         let Some(room) = rooms.get(&seat.code).filter(|r| r.status == Status::Playing) else { return };
-        (room.phase, &QUESTIONS[room.deck[room.round]])
+        (room.phase, room.deck[room.round])
     };
     let verdict = {
         let _permit = app.judges.acquire().await;
@@ -448,8 +477,8 @@ async fn ws(upgrade: WebSocketUpgrade, State(app): State<Shared>) -> Response {
 
 #[tokio::main]
 async fn main() {
-    LazyLock::force(&TABLES);
-    let app = Arc::new(App { rooms: Mutex::default(), judges: Semaphore::new(4) });
+    LazyLock::force(&VIEWS);
+    let app = Arc::new(App { rooms: Mutex::default(), seen: Mutex::default(), judges: Semaphore::new(4) });
     let router = Router::new()
         .route("/health", get(|| async { "ok" }))
         .route("/ws", get(ws))
@@ -465,10 +494,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn deck_has_one_question_per_level_with_rising_time() {
-        let levels: Vec<u8> = new_deck().iter().map(|&i| QUESTIONS[i].level).collect();
-        assert_eq!(levels, [1, 2, 3, 4, 5]);
+    fn deck_rises_in_level_and_never_repeats_a_database() {
+        let deck = new_deck(&mut HashSet::new());
+        let levels: Vec<u8> = deck.iter().map(|p| p.question().level).collect();
+        assert_eq!(levels, [1, 2, 3, 4, 5, 6]);
         let minutes: Vec<u64> = levels.iter().map(|&l| round_time(l).as_secs() / 60).collect();
-        assert_eq!(minutes, [1, 2, 3, 4, 5]);
+        assert_eq!(minutes, [1, 2, 3, 4, 5, 6]);
+        assert_eq!(deck.iter().map(|p| p.db).collect::<HashSet<_>>().len(), 6);
+    }
+
+    #[test]
+    fn matches_in_a_row_get_new_questions() {
+        for _ in 0..50 {
+            let mut seen = HashSet::new();
+            for game in 1..=5 {
+                new_deck(&mut seen);
+                assert_eq!(seen.len(), game * 6, "soal berulang di pertandingan {game}");
+            }
+            // Bank soal boleh habis, tapi pertandingan tetap harus bisa dibuat.
+            for _ in 0..30 {
+                assert_eq!(new_deck(&mut seen).len(), 6);
+            }
+        }
     }
 }

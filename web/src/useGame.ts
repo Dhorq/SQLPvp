@@ -12,6 +12,8 @@ export type Question = {
   seconds: number
   ordered: boolean
   expected: Table
+  database: string
+  tables: NamedTable[]
 }
 export type Game = {
   code: string
@@ -29,7 +31,7 @@ export type Game = {
 
 type ServerMsg =
   | ({ type: 'state'; remainingMs: number } & Omit<Game, 'endsAt'>)
-  | { type: 'joined'; code: string; token: string; tables: NamedTable[] }
+  | { type: 'joined'; code: string; token: string }
   | { type: 'verdict'; verdict: Verdict }
   | { type: 'error'; message: string }
   | { type: 'expired' }
@@ -52,7 +54,6 @@ function serverUrl() {
 export function useGame() {
   const [connected, setConnected] = useState(false)
   const [game, setGame] = useState<Game | null>(null)
-  const [tables, setTables] = useState<NamedTable[]>([])
   const [verdict, setVerdict] = useState<Verdict | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
@@ -68,7 +69,6 @@ export function useGame() {
       switch (msg.type) {
         case 'joined':
           sessionStorage.setItem(SEAT_KEY, JSON.stringify({ code: msg.code, token: msg.token }))
-          setTables(msg.tables)
           setPending(false)
           setError(null)
           break
@@ -139,5 +139,5 @@ export function useGame() {
     socket.current.send(JSON.stringify(msg))
   }, [])
 
-  return { connected, game, tables, verdict, error, pending, send }
+  return { connected, game, verdict, error, pending, send }
 }

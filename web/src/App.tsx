@@ -20,7 +20,7 @@ function Offline() {
 }
 
 export default function App() {
-  const { connected, game, tables, verdict, error, pending, send } = useGame()
+  const { connected, game, verdict, error, pending, send } = useGame()
   const busy = !connected || pending
   const start = () => send({ type: 'start' })
   const leave = () => send({ type: 'leave' })
@@ -41,7 +41,6 @@ export default function App() {
         <Arena
           key={game.round}
           game={game}
-          tables={tables}
           verdict={verdict}
           error={error}
           pending={busy}

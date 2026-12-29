@@ -1,6 +1,6 @@
 # SQL PvP
 
-Duel SQL untuk 2 sampai 5 pemain, 5 level. Level 1 berdurasi 1 menit, level 2 berdurasi 2 menit, dan seterusnya sampai level 5. Yang lebih dulu mengirim query benar mendapat poin.
+Duel SQL untuk 2 sampai 5 pemain, 6 level. Level 1 berdurasi 1 menit, level 2 berdurasi 2 menit, dan seterusnya sampai level 6. Yang lebih dulu mengirim query benar mendapat poin.
 
 - `server/`: Rust, Axum, WebSocket. SQL pemain dijalankan di SQLite sementara yang hanya boleh `SELECT`.
 - `web/`: React, Vite, Tailwind, shadcn/ui.
@@ -41,5 +41,6 @@ Room disimpan di memori: pertandingan hilang kalau server restart, dan server ha
 
 ## Menambah soal
 
-Tambahkan entri di `server/src/questions.rs`, lalu jalankan `cargo test`. Tes memastikan jawabannya valid
-dan data tersembunyi (`HIDDEN`) menghasilkan jawaban berbeda.
+Soal dan datanya ada di `server/src/questions/`, satu file per database. Setiap level dalam satu pertandingan
+memakai database yang berbeda. Tambahkan soal di salah satu file, lalu jalankan `cargo test`. Tes memastikan
+jawabannya valid, tidak ambigu, dan berbeda di data tersembunyi (`HIDDEN`).

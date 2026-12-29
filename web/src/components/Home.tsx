@@ -36,7 +36,7 @@ export function Home({ busy, onCreate, onJoin }: Props) {
             Outquery your friends in SQL
           </h1>
           <p className="mt-5 max-w-md text-lg leading-7 text-muted-foreground">
-            Five levels, from one minute up to five. The first correct query takes each point.
+            Six levels, from one minute up to six. The first correct query takes each point.
           </p>
           <form onSubmit={submit} className="mt-10 max-w-md">
             <div className="grid gap-4 sm:grid-cols-[1fr_160px]">

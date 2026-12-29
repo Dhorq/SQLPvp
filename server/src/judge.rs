@@ -11,7 +11,7 @@ use rusqlite::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::questions::{HIDDEN, Question, SEED, TABLES};
+use crate::questions::{Database, Pick};
 
 const TIME_LIMIT: Duration = Duration::from_secs(1);
 const MAX_ROWS: usize = 500;
@@ -31,13 +31,13 @@ pub struct Verdict {
     pub output: Option<Table>,
 }
 
-fn open(hidden: bool) -> rusqlite::Result<Connection> {
+fn open(source: &Database, hidden: bool) -> rusqlite::Result<Connection> {
     let db = Connection::open_in_memory()?;
     // Batas heap berlaku untuk seluruh proses, jadi query rakus gagal sendiri tanpa menjatuhkan server.
     db.execute_batch("PRAGMA hard_heap_limit = 100000000; PRAGMA temp_store = MEMORY;")?;
-    db.execute_batch(SEED)?;
+    db.execute_batch(source.seed)?;
     if hidden {
-        db.execute_batch(HIDDEN)?;
+        db.execute_batch(source.hidden)?;
     }
     Ok(db)
 }
@@ -115,27 +115,28 @@ fn explain(e: Error) -> String {
     }
 }
 
-fn run_player(hidden: bool, sql: &str) -> Result<Table, String> {
-    let mut db = open(hidden).map_err(|e| e.to_string())?;
+fn run_player(source: &Database, hidden: bool, sql: &str) -> Result<Table, String> {
+    let mut db = open(source, hidden).map_err(|e| e.to_string())?;
     sandbox(&mut db).map_err(|e| e.to_string())?;
     query(&db, sql)
 }
 
-fn reference(hidden: bool, sql: &str) -> Result<Table, String> {
-    query(&open(hidden).map_err(|e| e.to_string())?, sql)
+fn reference(source: &Database, hidden: bool, sql: &str) -> Result<Table, String> {
+    query(&open(source, hidden).map_err(|e| e.to_string())?, sql)
 }
 
 /// Hasil yang diharapkan pada data yang terlihat.
-pub fn expected(q: &Question) -> Table {
-    reference(false, q.answer).expect("query jawaban harus valid")
+pub fn expected(pick: Pick) -> Table {
+    reference(pick.db(), false, pick.question().answer).expect("query jawaban harus valid")
 }
 
-/// Isi semua tabel, untuk panel skema.
-pub fn tables() -> Vec<Value> {
-    TABLES
+/// Isi semua tabel, untuk panel database.
+pub fn tables(source: &Database) -> Vec<Value> {
+    source
+        .tables
         .iter()
         .map(|name| {
-            let t = reference(false, &format!("SELECT * FROM {name}")).expect("tabel ada");
+            let t = reference(source, false, &format!("SELECT * FROM {name}")).expect("tabel ada");
             json!({ "name": name, "columns": t.columns, "rows": t.rows })
         })
         .collect()
@@ -169,12 +170,13 @@ fn count(n: usize, noun: &str) -> String {
     format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
 }
 
-pub fn judge(q: &Question, sql: &str) -> Verdict {
-    let mut output = match run_player(false, sql) {
+pub fn judge(pick: Pick, sql: &str) -> Verdict {
+    let (source, q) = (pick.db(), pick.question());
+    let mut output = match run_player(source, false, sql) {
         Ok(t) => t,
         Err(message) => return Verdict { correct: false, message, output: None },
     };
-    let want = expected(q);
+    let want = expected(pick);
     let message = if output.columns.len() != want.columns.len() {
         format!("Expected {}, got {}.", count(want.columns.len(), "column"), output.columns.len())
     } else if output.rows.len() != want.rows.len() {
@@ -186,7 +188,7 @@ pub fn judge(q: &Question, sql: &str) -> Verdict {
             "Right size, but the values do not match.".into()
         }
     } else {
-        let passes_hidden = match (run_player(true, sql), reference(true, q.answer)) {
+        let passes_hidden = match (run_player(source, true, sql), reference(source, true, q.answer)) {
             (Ok(got), Ok(want)) => same(&got, &want, q.ordered),
             _ => false,
         };
@@ -203,24 +205,55 @@ pub fn judge(q: &Question, sql: &str) -> Verdict {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::questions::QUESTIONS;
+    use crate::questions::DATABASES;
+
+    fn pick(title: &str) -> Pick {
+        Pick::all().find(|p| p.question().title == title).unwrap()
+    }
 
     #[test]
     fn every_answer_passes_and_hidden_data_differs() {
-        for q in QUESTIONS {
-            let v = judge(q, q.answer);
+        for p in Pick::all() {
+            let q = p.question();
+            let v = judge(p, q.answer);
             assert!(v.correct, "{}: {}", q.title, v.message);
-            let (a, b) = (expected(q), reference(true, q.answer).unwrap());
+            let (a, b) = (expected(p), reference(p.db(), true, q.answer).unwrap());
             assert!(!a.rows.is_empty(), "{} kosong", q.title);
             assert!(!same(&a, &b, q.ordered), "{}: data tersembunyi tidak membedakan", q.title);
         }
     }
 
     #[test]
+    fn titles_are_unique() {
+        let mut titles: Vec<_> = Pick::all().map(|p| p.question().title).collect();
+        titles.sort();
+        let total = titles.len();
+        titles.dedup();
+        assert_eq!(titles.len(), total);
+    }
+
+    /// Kalau hasil berubah saat SQLite membaca tabel terbalik, soalnya punya lebih dari satu jawaban benar.
+    #[test]
+    fn answers_do_not_depend_on_scan_order() {
+        for p in Pick::all() {
+            for hidden in [false, true] {
+                let db = open(p.db(), hidden).unwrap();
+                db.execute_batch("PRAGMA reverse_unordered_selects = ON").unwrap();
+                let (q, flipped) = (p.question(), query(&db, p.question().answer).unwrap());
+                let normal = reference(p.db(), hidden, q.answer).unwrap();
+                assert!(same(&normal, &flipped, q.ordered), "{}: urutan ambigu", q.title);
+            }
+        }
+    }
+
+    #[test]
     fn rejects_hardcoded_and_wrong_order() {
-        let v = judge(&QUESTIONS[0], "VALUES ('Bima'),('Dewa'),('Gita')");
+        let v = judge(pick("Never ordered"), "VALUES ('Eka'),('Hana')");
         assert!(!v.correct && v.message.contains("other data"), "{}", v.message);
-        let v = judge(&QUESTIONS[2], "SELECT * FROM (SELECT name, price FROM products ORDER BY price DESC LIMIT 3) ORDER BY price");
+        let v = judge(
+            pick("Top three prices"),
+            "SELECT * FROM (SELECT name, price FROM products ORDER BY price DESC LIMIT 3) ORDER BY price",
+        );
         assert!(!v.correct && v.message.contains("wrong order"), "{}", v.message);
     }
 
@@ -238,13 +271,13 @@ mod tests {
             "SELECT 1; SELECT 2",
             "",
         ] {
-            let r = run_player(false, sql);
-            assert!(r.is_err(), "lolos: {sql}");
+            assert!(run_player(&DATABASES[0], false, sql).is_err(), "lolos: {sql}");
         }
     }
 
     #[test]
     fn stops_runaway_queries() {
+        let source = &DATABASES[0];
         let start = Instant::now();
         let forever = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) ";
         for tail in [
@@ -252,11 +285,12 @@ mod tests {
             "SELECT x FROM n",
             "SELECT x, hex(randomblob(4000)) h FROM n ORDER BY h",
         ] {
-            assert!(run_player(false, &format!("{forever}{tail}")).is_err(), "lolos: {tail}");
+            assert!(run_player(source, false, &format!("{forever}{tail}")).is_err(), "lolos: {tail}");
         }
-        assert!(run_player(false, "SELECT zeroblob(1000000000)").is_err());
+        assert!(run_player(source, false, "SELECT zeroblob(1000000000)").is_err());
         assert!(start.elapsed() < Duration::from_secs(8));
         // Server harus tetap normal setelahnya.
-        assert!(judge(&QUESTIONS[0], QUESTIONS[0].answer).correct);
+        let p = pick("Status count");
+        assert!(judge(p, p.question().answer).correct);
     }
 }

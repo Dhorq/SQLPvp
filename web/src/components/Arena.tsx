@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button'
 import { editorTheme } from '@/editor'
 import { cn } from '@/lib/utils'
 import { playerColor, youFirst } from '@/players'
-import type { Game, NamedTable, Verdict } from '@/useGame'
+import type { Game, Verdict } from '@/useGame'
 
 const EASE = [0.22, 1, 0.36, 1] as const
 
@@ -131,7 +131,6 @@ function Answer({ title, code }: { title: string; code: string }) {
 
 type Props = {
   game: Game
-  tables: NamedTable[]
   verdict: Verdict | null
   error: string | null
   pending: boolean
@@ -139,10 +138,12 @@ type Props = {
   onLeave: () => void
 }
 
-export function Arena({ game, tables, verdict, error, pending, onSubmit, onLeave }: Props) {
+export function Arena({ game, verdict, error, pending, onSubmit, onLeave }: Props) {
   const [sql, setSql] = useState('')
   const [tab, setTab] = useState(0)
   const question = game.question!
+  // Arena dipasang ulang tiap level, jadi cukup dibaca sekali. Editor tidak perlu disusun ulang tiap pesan server.
+  const [tables] = useState(question.tables)
   const playing = game.status === 'playing'
 
   function submit() {
@@ -226,7 +227,7 @@ export function Arena({ game, tables, verdict, error, pending, onSubmit, onLeave
         </section>
 
         <section className="min-w-0 border-t p-4 sm:p-6 lg:overflow-y-auto lg:border-r">
-          <h2 className="text-sm text-muted-foreground">Database</h2>
+          <h2 className="text-sm text-muted-foreground">{question.database} database</h2>
           <div className="my-3 flex flex-wrap gap-1">
             {tables.map((t, i) => (
               <Button
