@@ -1,0 +1,86 @@
+// Satu pertandingan penuh lewat WebSocket. Jalankan server dulu, lalu: node e2e.mjs [url]
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+
+const url = process.argv[2] ?? 'ws://localhost:3000/ws'
+const source = readFileSync(new URL('./src/questions.rs', import.meta.url), 'utf8')
+const answers = Object.fromEntries(
+  [...source.matchAll(/title: "(.*?)",[\s\S]*?answer: "(.*?)",\r?\n/g)].map((m) => [m[1], m[2]]),
+)
+
+async function client() {
+  const ws = new WebSocket(url)
+  const inbox = []
+  let wake = () => {}
+  ws.onmessage = (e) => (inbox.push(JSON.parse(e.data)), wake())
+  await new Promise((ok, fail) => ((ws.onopen = ok), (ws.onerror = fail)))
+  return {
+    ws,
+    send: (msg) => ws.send(JSON.stringify(msg)),
+    async until(test, ms = 15000) {
+      const end = Date.now() + ms
+      while (Date.now() < end) {
+        while (inbox.length) {
+          const msg = inbox.shift()
+          if (test(msg)) return msg
+        }
+        await new Promise((ok) => ((wake = ok), setTimeout(ok, 200)))
+      }
+      throw new Error(`Tidak ada pesan yang cocok: ${test}`)
+    },
+  }
+}
+const state = (status, round) => (m) => m.type === 'state' && m.status === status && (!round || m.round === round)
+const type = (t) => (m) => m.type === t
+
+const a = await client()
+a.send({ type: 'join', code: 'ZZZZZ', name: 'A' })
+assert.match((await a.until(type('error'))).message, /not found/)
+a.send({ type: 'create', name: 'Ridho' })
+const { code } = await a.until(type('joined'))
+a.send({ type: 'start' })
+assert.match((await a.until(type('error'))).message, /Wait for/)
+
+let b = await client()
+b.send({ type: 'join', code, name: 'ridho' })
+assert.match((await b.until(type('error'))).message, /already uses/)
+b.send({ type: 'join', code: code.toLowerCase(), name: 'Bima' })
+const { token } = await b.until(type('joined'))
+const c = await client()
+c.send({ type: 'join', code, name: 'Citra' })
+assert.match((await c.until(type('error'))).message, /full/)
+
+a.send({ type: 'start' })
+for (let round = 1; round <= 5; round++) {
+  const [sa] = await Promise.all([a.until(state('playing', round)), b.until(state('playing', round))])
+  assert.equal(sa.result, null, 'jawaban bocor saat ronde berjalan')
+  assert.ok(!JSON.stringify(sa).includes(token), 'token lawan bocor')
+
+  if (round === 1) {
+    b.send({ type: 'submit', sql: 'DROP TABLE products' })
+    assert.equal((await b.until(type('verdict'))).verdict.correct, false)
+    // Koneksi putus lalu kembali di tengah ronde.
+    b.ws.close()
+    await a.until((m) => m.type === 'state' && !m.players[1].online)
+    b = await client()
+    b.send({ type: 'rejoin', code, token })
+    assert.equal((await b.until(state('playing', 1))).you, 1)
+  }
+
+  // Ridho menang ronde ganjil, Bima ronde genap.
+  const winner = round % 2 ? a : b
+  winner.send({ type: 'submit', sql: answers[sa.question.title] })
+  assert.ok((await winner.until(type('verdict'))).verdict.correct, sa.question.title)
+  const over = await a.until(state('break', round))
+  assert.equal(over.result.winner, round % 2 ? 'Ridho' : 'Bima')
+  console.log(`ronde ${round} ok: ${sa.question.title}`)
+}
+const end = await a.until(state('finished'))
+assert.deepEqual(end.players.map((p) => p.score), [3, 2])
+
+b.send({ type: 'start' })
+assert.deepEqual((await a.until(state('playing', 1))).players.map((p) => p.score), [0, 0])
+b.send({ type: 'leave' })
+assert.equal((await a.until(state('lobby'))).players.length, 1)
+console.log('Semua lolos')
+process.exit(0)

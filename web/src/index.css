@@ -1,0 +1,94 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/jetbrains-mono";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+    --font-heading: var(--font-sans);
+    --font-sans: 'Geist Variable', sans-serif;
+    --font-mono: 'JetBrains Mono Variable', monospace;
+    --color-you: var(--you);
+    --color-foe: var(--foe);
+    --color-clock: var(--clock);
+    --color-success: var(--success);
+    --color-ink: var(--ink);
+    --color-raised: var(--raised);
+    --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+    --color-ring: var(--ring);
+    --color-input: var(--input);
+    --color-border: var(--border);
+    --color-destructive: var(--destructive);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-accent: var(--accent);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-muted: var(--muted);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-secondary: var(--secondary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-primary: var(--primary);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-popover: var(--popover);
+    --color-card-foreground: var(--card-foreground);
+    --color-card: var(--card);
+    --color-foreground: var(--foreground);
+    --color-background: var(--background);
+    --radius-sm: calc(var(--radius) * 0.6);
+    --radius-md: calc(var(--radius) * 0.8);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) * 1.4);
+    --radius-2xl: calc(var(--radius) * 1.8);
+    --radius-3xl: calc(var(--radius) * 2.2);
+    --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+:root {
+    color-scheme: dark;
+    /* Merah selalu kamu, biru selalu lawan. */
+    --you: #ff6b57;
+    --foe: #6c9bff;
+    --clock: #f5c84b;
+    --success: #4cc38a;
+    --ink: #0f0f10;
+    --raised: #232325;
+    --background: #0f0f10;
+    --foreground: #ededed;
+    --card: #161618;
+    --card-foreground: #ededed;
+    --popover: #19191b;
+    --popover-foreground: #ededed;
+    --primary: #ededed;
+    --primary-foreground: #0f0f10;
+    --secondary: #1d1d20;
+    --secondary-foreground: #ededed;
+    --muted: #232325;
+    --muted-foreground: #a1a1a6;
+    --accent: #232325;
+    --accent-foreground: #ededed;
+    --destructive: #ff7a70;
+    --border: rgb(237 237 237 / 0.1);
+    --input: rgb(237 237 237 / 0.18);
+    --ring: #ededed;
+    --radius: 0.5rem;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+    }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--input) transparent;
+    }
+  pre, .cm-editor {
+    font-variant-ligatures: none;
+    }
+  body {
+    @apply bg-background text-foreground;
+    }
+  html {
+    @apply font-sans;
+    }
+}
