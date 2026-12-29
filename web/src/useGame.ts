@@ -4,7 +4,10 @@ export type Cell = string | number | null
 export type Table = { columns: string[]; rows: Cell[][] }
 export type NamedTable = Table & { name: string }
 export type Verdict = { correct: boolean; message: string; output: Table | null }
-export type Player = { name: string; score: number; attempts: number; online: boolean }
+export type Player = { name: string; score: number; attempts: number; side: number; online: boolean }
+export type Blank = { owner: string | null; mine: boolean; editable: boolean; words: number }
+/** values: isian pihakmu. filled: jumlah yang terisi di setiap pihak. */
+export type Fills = { values: string[]; filled: number[] }
 export type Question = {
   title: string
   prompt: string
@@ -20,11 +23,15 @@ export type Game = {
   you: number
   status: 'lobby' | 'playing' | 'break' | 'finished'
   maxPlayers: number
+  /** Ronde ini dimainkan dalam tim. */
+  teams: boolean
+  puzzle: { parts: (string | number)[]; blanks: Blank[] } | null
+  fills: Fills | null
   round: number
   rounds: number
   players: Player[]
   question: Question | null
-  result: { winner: string | null; sql: string | null; answer: string } | null
+  result: { winner: string | null; side: number | null; sql: string | null; answer: string } | null
   phase: number
   endsAt: number
 }
@@ -32,6 +39,7 @@ export type Game = {
 type ServerMsg =
   | ({ type: 'state'; remainingMs: number } & Omit<Game, 'endsAt'>)
   | { type: 'joined'; code: string; token: string }
+  | { type: 'fills'; phase: number; fills: Fills }
   | { type: 'verdict'; verdict: Verdict }
   | { type: 'error'; message: string }
   | { type: 'expired' }
@@ -40,8 +48,12 @@ type ClientMsg =
   | { type: 'create'; name: string }
   | { type: 'join'; code: string; name: string }
   | { type: 'rejoin'; code: string; token: string }
-  | { type: 'start' | 'leave' }
+  | { type: 'start' | 'leave' | 'lobby' }
+  | { type: 'fill'; blank: number; text: string }
   | { type: 'submit'; sql: string }
+
+/** Pesan yang mengunci tombol sampai server membalas. */
+const WAITS = ['create', 'join', 'start', 'submit']
 
 const SEAT_KEY = 'sqlpvp-seat'
 
@@ -83,6 +95,9 @@ export function useGame() {
           }
           break
         }
+        case 'fills':
+          setGame((g) => (g && g.phase === msg.phase ? { ...g, fills: msg.fills } : g))
+          break
         case 'verdict':
           setVerdict(msg.verdict)
           setPending(false)
@@ -133,7 +148,14 @@ export function useGame() {
       setGame(null)
       setVerdict(null)
       setError(null)
-    } else {
+    } else if (msg.type === 'fill') {
+      // Catat langsung, supaya Enter tepat setelah mengetik tidak menunggu balasan server.
+      setGame((g) => {
+        if (!g?.fills) return g
+        const values = g.fills.values.map((v, i) => (i === msg.blank ? msg.text : v))
+        return { ...g, fills: { ...g.fills, values } }
+      })
+    } else if (WAITS.includes(msg.type)) {
       setPending(true)
     }
     socket.current.send(JSON.stringify(msg))

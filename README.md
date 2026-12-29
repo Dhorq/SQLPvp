@@ -1,46 +1,56 @@
 # SQL PvP
 
-Duel SQL untuk 2 sampai 5 pemain, 6 level. Level 1 berdurasi 1 menit, level 2 berdurasi 2 menit, dan seterusnya sampai level 6. Yang lebih dulu mengirim query benar mendapat poin.
+A SQL duel for 2 to 5 players across 6 levels. Level 1 lasts 1 minute, level 2 lasts 2 minutes, and so on up to level 6. The first player to submit a correct query scores a point.
 
-- `server/`: Rust, Axum, WebSocket. SQL pemain dijalankan di SQLite sementara yang hanya boleh `SELECT`.
+In every match, 2 to 4 random levels are fill-in-the-blank: the query is already there and players complete
+the missing parts. On the other levels, players write the full query.
+
+With 4 or 5 players, every fill-in level is automatically played in two teams, reshuffled each time (2v2 or 3v2).
+The blanks are split among teammates, the query can only be submitted once all of them are filled, and every
+member of the winning team scores 1 point. All other levels, and matches with 2 or 3 players, are always played solo.
+
+- `server/`: Rust, Axum, WebSocket. Player SQL runs in a throwaway SQLite database that only allows `SELECT`.
 - `web/`: React, Vite, Tailwind, shadcn/ui.
 
-## Jalan di lokal
+## Run locally
+
+Run each line in its own terminal, from the project root:
 
 ```
 cd server && cargo run
 cd web && npm install && npm run dev
 ```
 
-Buka http://localhost:5173 di dua jendela browser (bukan duplikat tab).
+Open http://localhost:5173 in two browser windows (not a duplicated tab).
 
-## Tes
+## Tests
 
 ```
 cd server && cargo test
-cd server && node e2e.mjs     # butuh server yang sedang jalan
+cd server && node e2e.mjs         # needs a running server
+cd server && node e2e-teams.mjs   # same, for team rounds
 ```
 
-## Main lewat internet (gratis)
+## Play over the internet (free)
 
 ```
 pwsh -ExecutionPolicy Bypass -File .\play.ps1
 ```
 
-Skrip ini menampilkan link Cloudflare Tunnel yang bisa dibuka siapa saja. Komputer harus tetap menyala,
-dan link berubah setiap kali skrip dijalankan ulang.
+The script prints a Cloudflare Tunnel link that anyone can open. Your computer has to stay on,
+and the link changes every time you rerun the script.
 
-## Deploy (alternatif)
+## Deploy (alternative)
 
-1. Push folder ini ke GitHub.
-2. Render: New > Blueprint, pilih repo. `render.yaml` sudah mengatur sisanya.
-3. Vercel: import repo yang sama, Root Directory `web`, lalu isi environment variable
-   `VITE_WS_URL` dengan `wss://NAMA-SERVER.onrender.com/ws`.
+1. Push this folder to GitHub.
+2. Render: New > Blueprint, then pick the repo. `render.yaml` takes care of the rest.
+3. Vercel: import the same repo, set Root Directory to `web`, then set the environment variable
+   `VITE_WS_URL` to `wss://YOUR-SERVER.onrender.com/ws`.
 
-Room disimpan di memori: pertandingan hilang kalau server restart, dan server hanya boleh satu instance.
+Rooms are kept in memory: matches are lost if the server restarts, and only one server instance can run.
 
-## Menambah soal
+## Adding questions
 
-Soal dan datanya ada di `server/src/questions/`, satu file per database. Setiap level dalam satu pertandingan
-memakai database yang berbeda. Tambahkan soal di salah satu file, lalu jalankan `cargo test`. Tes memastikan
-jawabannya valid, tidak ambigu, dan berbeda di data tersembunyi (`HIDDEN`).
+Questions and their data live in `server/src/questions/`, one file per database. Each level in a match
+uses a different database. Add a question to one of the files, then run `cargo test`. The tests make sure
+its answer is valid, unambiguous, and gives a different result on the hidden data (`HIDDEN`).

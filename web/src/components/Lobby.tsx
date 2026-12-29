@@ -3,7 +3,26 @@ import { Button } from '@/components/ui/button'
 import { playerColor, youFirst } from '@/players'
 import type { Game } from '@/useGame'
 
-type Props = { game: Game; busy: boolean; onStart: () => void; onLeave: () => void }
+type Props = {
+  game: Game
+  busy: boolean
+  onStart: () => void
+  onLeave: () => void
+}
+
+function PlayerRow({ game, index }: { game: Game; index: number }) {
+  const player = game.players[index]
+  return (
+    <li className="flex h-14 items-center justify-between gap-4 px-5">
+      <span className="truncate text-xl font-medium" style={{ color: playerColor(game, index) }}>
+        {player.name}
+      </span>
+      <span className="shrink-0 text-sm text-muted-foreground">
+        {index === game.you ? 'You' : player.online ? 'Ready' : 'Disconnected'}
+      </span>
+    </li>
+  )
+}
 
 export function Lobby({ game, busy, onStart, onLeave }: Props) {
   const [copied, setCopied] = useState(false)
@@ -29,7 +48,7 @@ export function Lobby({ game, busy, onStart, onLeave }: Props) {
           <span
             key={i}
             aria-hidden
-            className="flex h-20 items-center justify-center rounded-xl border bg-card font-mono text-5xl font-medium sm:h-32 sm:text-7xl"
+            className="flex h-20 items-center justify-center rounded-xl border bg-card font-mono text-5xl font-medium sm:h-28 sm:text-7xl"
           >
             {char}
           </span>
@@ -43,19 +62,9 @@ export function Lobby({ game, busy, onStart, onLeave }: Props) {
         Players, {game.players.length} of {game.maxPlayers}
       </h2>
       <ul className="mt-3 divide-y rounded-xl border bg-card">
-        {youFirst(game).map((i) => {
-          const player = game.players[i]
-          return (
-            <li key={player.name} className="flex h-14 items-center justify-between gap-4 px-5">
-              <span className="truncate text-xl font-medium" style={{ color: playerColor(game, i) }}>
-                {player.name}
-              </span>
-              <span className="shrink-0 text-sm text-muted-foreground">
-                {i === game.you ? 'You' : player.online ? 'Ready' : 'Disconnected'}
-              </span>
-            </li>
-          )
-        })}
+        {youFirst(game).map((i) => (
+          <PlayerRow key={game.players[i].name} game={game} index={i} />
+        ))}
         {open > 0 && (
           <li className="flex h-14 items-center px-5 text-sm text-muted-foreground">
             {ready ? `Room for ${open} more` : 'Waiting for at least one more player'}

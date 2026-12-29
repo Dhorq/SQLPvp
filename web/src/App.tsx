@@ -36,7 +36,7 @@ export default function App() {
       ) : game.status === 'lobby' ? (
         <Lobby game={game} busy={busy} onStart={start} onLeave={leave} />
       ) : game.status === 'finished' ? (
-        <Finish game={game} busy={busy} onRematch={start} onLeave={leave} />
+        <Finish game={game} busy={busy} onRematch={start} onLobby={() => send({ type: 'lobby' })} onLeave={leave} />
       ) : (
         <Arena
           key={game.round}
@@ -45,6 +45,7 @@ export default function App() {
           error={error}
           pending={busy}
           onSubmit={(sql) => send({ type: 'submit', sql })}
+          onFill={(blank, text) => send({ type: 'fill', blank, text })}
           onLeave={leave}
         />
       )}

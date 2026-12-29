@@ -3,11 +3,12 @@ import { SQLite, sql as sqlLang } from '@codemirror/lang-sql'
 import CodeMirror, { EditorView, Prec, keymap } from '@uiw/react-codemirror'
 import { motion } from 'motion/react'
 import { DataTable } from '@/components/DataTable'
+import { Puzzle } from '@/components/Puzzle'
 import { SqlCode } from '@/components/SqlCode'
 import { Button } from '@/components/ui/button'
 import { editorTheme } from '@/editor'
 import { cn } from '@/lib/utils'
-import { playerColor, youFirst } from '@/players'
+import { playerColor, sideColor, teamMembers, youFirst, yourTeamFirst } from '@/players'
 import type { Game, Verdict } from '@/useGame'
 
 const EASE = [0.22, 1, 0.36, 1] as const
@@ -21,28 +22,57 @@ function useSecondsLeft(endsAt: number) {
   return Math.max(0, Math.ceil((endsAt - now) / 1000))
 }
 
-function Score({ game, index }: { game: Game; index: number }) {
-  const player = game.players[index]
+function Score({ score, name, note, color }: { score: number | string; name: string; note: string; color: string }) {
   return (
     <li className="flex min-w-0 flex-col gap-x-3 px-3 py-2 sm:flex-row sm:items-center sm:px-5 sm:py-3">
       <motion.span
-        key={player.score}
+        key={score}
         initial={{ opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.3, ease: EASE }}
-        style={{ color: playerColor(game, index) }}
+        style={{ color }}
         className="font-mono text-3xl font-medium tabular-nums sm:text-5xl"
       >
-        {player.score}
+        {score}
       </motion.span>
       <div className="min-w-0">
-        <p className="truncate text-sm font-medium sm:text-base">{player.name}</p>
-        <p className="truncate text-xs text-muted-foreground">
-          {player.online ? `${player.attempts} ${player.attempts === 1 ? 'try' : 'tries'}` : 'Offline'}
-        </p>
+        <p className="truncate text-sm font-medium sm:text-base">{name}</p>
+        <p className="truncate text-xs text-muted-foreground">{note}</p>
       </div>
     </li>
   )
+}
+
+function Scores({ game }: { game: Game }) {
+  const { teams, players, puzzle, fills } = game
+  const filled = (side: number) => `${fills!.filled[side]} of ${puzzle!.blanks.length} filled`
+  if (teams) {
+    // Poin tetap milik masing-masing pemain, jadi angka besarnya kemajuan mengisi.
+    return yourTeamFirst(game).map((side) => (
+      <Score
+        key={side}
+        score={`${fills!.filled[side]}/${puzzle!.blanks.length}`}
+        name={side === players[game.you].side ? 'Your team' : 'Rival team'}
+        note={teamMembers(game, side)
+          .map((i) => `${players[i].name} ${players[i].score}`)
+          .join(', ')}
+        color={sideColor(game, side)}
+      />
+    ))
+  }
+  return youFirst(game).map((i) => {
+    const p = players[i]
+    const tries = `${p.attempts} ${p.attempts === 1 ? 'try' : 'tries'}`
+    return (
+      <Score
+        key={p.name}
+        score={p.score}
+        name={p.name}
+        note={!p.online ? 'Offline' : puzzle ? filled(p.side) : tries}
+        color={playerColor(game, i)}
+      />
+    )
+  })
 }
 
 function Scoreboard({ game, onLeave }: { game: Game; onLeave: () => void }) {
@@ -63,9 +93,7 @@ function Scoreboard({ game, onLeave }: { game: Game; onLeave: () => void }) {
           {playing ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : left}
         </div>
         <ul aria-label="Scores" className="grid min-w-0 flex-1 auto-cols-fr grid-flow-col divide-x">
-          {youFirst(game).map((i) => (
-            <Score key={game.players[i].name} game={game} index={i} />
-          ))}
+          <Scores game={game} />
         </ul>
       </div>
       <div className="h-0.5 bg-raised">
@@ -94,9 +122,9 @@ function Scoreboard({ game, onLeave }: { game: Game; onLeave: () => void }) {
 }
 
 function RoundResult({ game }: { game: Game }) {
-  const { winner, sql, answer } = game.result!
-  const index = game.players.findIndex((p) => p.name === winner)
-  const mine = index === game.you
+  const { winner, side, sql, answer } = game.result!
+  const mine = side === game.players[game.you].side
+  const color = game.teams ? sideColor(game, side ?? -1) : playerColor(game, game.players.findIndex((p) => p.name === winner))
   const bare = (s: string) => s.replace(/[\s;]+/g, ' ').trim().toLowerCase()
   return (
     <motion.div
@@ -107,10 +135,10 @@ function RoundResult({ game }: { game: Game }) {
       className="overflow-hidden rounded-xl border bg-card"
     >
       <p
-        style={winner ? { backgroundColor: playerColor(game, index) } : undefined}
+        style={winner ? { backgroundColor: color } : undefined}
         className={cn('px-5 py-4 text-2xl font-medium tracking-tight', winner ? 'text-ink' : 'bg-raised')}
       >
-        {!winner ? 'Time is up, no point' : mine ? 'Your point' : `Point to ${winner}`}
+        {!winner ? 'Time is up, no point' : mine ? (game.teams ? 'Point to everyone on your team' : 'Your point') : `Point to ${winner}`}
       </p>
       <div className="divide-y">
         {sql && <Answer title="Winning query" code={sql} />}
@@ -135,10 +163,11 @@ type Props = {
   error: string | null
   pending: boolean
   onSubmit: (sql: string) => void
+  onFill: (blank: number, text: string) => void
   onLeave: () => void
 }
 
-export function Arena({ game, verdict, error, pending, onSubmit, onLeave }: Props) {
+export function Arena({ game, verdict, error, pending, onSubmit, onFill, onLeave }: Props) {
   const [sql, setSql] = useState('')
   const [tab, setTab] = useState(0)
   const question = game.question!
@@ -146,8 +175,11 @@ export function Arena({ game, verdict, error, pending, onSubmit, onLeave }: Prop
   const [tables] = useState(question.tables)
   const playing = game.status === 'playing'
 
+  const missing = game.puzzle ? game.fills!.values.filter((v) => !v.trim()).length : 0
+  const complete = game.puzzle ? missing === 0 : sql.trim() !== ''
+
   function submit() {
-    if (playing && !pending && sql.trim()) onSubmit(sql)
+    if (playing && !pending && complete) onSubmit(game.puzzle ? '' : sql)
   }
   // Keymap dibuat sekali, jadi ia membaca submit terbaru lewat ref.
   const latest = useRef(submit)
@@ -177,7 +209,7 @@ export function Arena({ game, verdict, error, pending, onSubmit, onLeave }: Prop
       <main className="grid min-h-0 flex-1 lg:grid-cols-[minmax(360px,2fr)_3fr] lg:grid-rows-2">
         <section className="min-w-0 p-4 sm:p-6 lg:overflow-y-auto lg:border-r">
           <p className="text-sm text-muted-foreground">
-            {question.seconds / 60} min, {question.ordered ? 'row order matters' : 'any row order'}
+            {question.seconds / 60} min, {game.teams ? 'team round, fill in the blanks together' : game.puzzle ? 'fill in the blanks' : 'write the query'}, {question.ordered ? 'row order matters' : 'any row order'}
           </p>
           <h1 className="mt-1 text-2xl font-medium tracking-tight sm:text-3xl">{question.title}</h1>
           <p className="mt-2 max-w-prose leading-6">{question.prompt}</p>
@@ -186,30 +218,39 @@ export function Arena({ game, verdict, error, pending, onSubmit, onLeave }: Prop
         </section>
 
         <section className="flex min-w-0 flex-col border-t lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:min-h-0 lg:border-t-0">
-          <div className="h-56 bg-card lg:h-auto lg:min-h-0 lg:flex-1">
-            <CodeMirror
-              value={sql}
-              onChange={setSql}
-              extensions={extensions}
-              theme="none"
-              editable={playing}
-              autoFocus
-              height="100%"
-              className="h-full"
-              placeholder="SELECT ..."
-            />
+          <div className={cn('bg-card lg:h-auto lg:min-h-0 lg:flex-1', game.puzzle ? 'min-h-40' : 'h-56')}>
+            {game.puzzle ? (
+              <Puzzle game={game} playing={playing} onFill={onFill} onSubmit={submit} />
+            ) : (
+              <CodeMirror
+                value={sql}
+                onChange={setSql}
+                extensions={extensions}
+                theme="none"
+                editable={playing}
+                autoFocus
+                height="100%"
+                className="h-full"
+                placeholder="SELECT ..."
+              />
+            )}
           </div>
           <div className="flex items-center gap-4 border-y px-4 py-3 sm:px-6">
-            <Button onClick={submit} disabled={!playing || pending || !sql.trim()} className="h-10 px-5">
+            <Button onClick={submit} disabled={!playing || pending || !complete} className="h-10 px-5">
               {pending ? 'Checking' : 'Submit query'}
             </Button>
             <span className="hidden items-center gap-1 sm:flex">
-              {['Ctrl', 'Enter'].map((k) => (
+              {(game.puzzle ? ['Enter'] : ['Ctrl', 'Enter']).map((k) => (
                 <kbd key={k} className="rounded border bg-raised px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
                   {k}
                 </kbd>
               ))}
             </span>
+            {playing && missing > 0 && (
+              <span className="text-sm text-muted-foreground">
+                {missing} {missing === 1 ? 'blank' : 'blanks'} left
+              </span>
+            )}
           </div>
           <div aria-live="polite" className="space-y-4 p-4 sm:p-6 lg:h-[46%] lg:overflow-y-auto">
             {game.result && <RoundResult game={game} />}

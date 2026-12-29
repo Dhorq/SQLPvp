@@ -1,4 +1,5 @@
 mod judge;
+mod puzzle;
 mod questions;
 
 use std::{
@@ -22,6 +23,7 @@ use serde_json::{Value, json};
 use tokio::sync::{Semaphore, mpsc};
 
 use judge::judge;
+use puzzle::Template;
 use questions::{DATABASES, Pick};
 
 const BREAK_TIME: Duration = Duration::from_secs(10);
@@ -31,6 +33,9 @@ const SUBMIT_GAP: Duration = Duration::from_millis(500);
 const LEVELS: u8 = 6;
 const MIN_PLAYERS: usize = 2;
 const MAX_PLAYERS: usize = 5;
+/// Mulai jumlah ini, soal isian dikerjakan dalam dua tim acak.
+const MIN_FOR_TEAMS: usize = 4;
+const MAX_BLANK: usize = 200;
 const MAX_ROOMS: usize = 500;
 
 /// Soal dalam bentuk yang dikirim ke browser, dihitung sekali saat server mulai.
@@ -58,7 +63,9 @@ enum ClientMsg {
     Join { code: String, name: String },
     Rejoin { code: String, token: String },
     Start,
-    Submit { sql: String },
+    Submit { #[serde(default)] sql: String },
+    Fill { blank: usize, text: String },
+    Lobby,
     Leave,
 }
 
@@ -86,12 +93,24 @@ struct Player {
     name: String,
     score: u32,
     attempts: u32,
+    /// Nomor tim di ronde tim. Di ronde lain setiap pemain punya nomor sendiri.
+    side: usize,
     /// None selama koneksi terputus.
     tx: Option<Tx>,
 }
 
+/// Soal isian satu ronde. Semua pihak mendapat bagian kosong yang sama.
+struct Puzzle {
+    template: Template,
+    /// Isian per pihak, lalu per bagian kosong.
+    values: Vec<Vec<String>>,
+    /// Token pemegang setiap bagian kosong, per pihak.
+    owners: Vec<Vec<String>>,
+}
+
 struct RoundResult {
     winner: Option<String>,
+    side: Option<usize>,
     sql: Option<String>,
 }
 
@@ -100,6 +119,11 @@ struct Room {
     players: Vec<Player>,
     status: Status,
     deck: Vec<Pick>,
+    /// Ronde mana saja yang berupa soal isian.
+    fill_rounds: Vec<bool>,
+    puzzle: Option<Puzzle>,
+    /// Apakah ronde ini dimainkan dalam tim.
+    teams: bool,
     round: usize,
     deadline: Instant,
     /// Naik setiap ganti fase, supaya timer dan penilaian lama diabaikan.
@@ -115,28 +139,116 @@ impl Room {
         self.phase
     }
 
+    fn online(&self, token: &str) -> bool {
+        self.players.iter().any(|p| p.token == token && p.tx.is_some())
+    }
+
+    /// Bagian milik pemain yang terputus boleh diisi teman setimnya.
+    fn can_edit(&self, puzzle: &Puzzle, player: &Player, blank: usize) -> bool {
+        let owner = &puzzle.owners[player.side][blank];
+        *owner == player.token || !self.online(owner)
+    }
+
+    /// Isian pihak sendiri, dan hanya jumlah yang terisi untuk semua pihak.
+    fn fills(puzzle: &Puzzle, side: usize) -> Value {
+        let filled: Vec<usize> =
+            puzzle.values.iter().map(|v| v.iter().filter(|t| !t.trim().is_empty()).count()).collect();
+        json!({ "values": puzzle.values[side], "filled": filled })
+    }
+
+    fn puzzle_view(&self, player: &Player) -> Option<Value> {
+        let puzzle = self.puzzle.as_ref()?;
+        let blanks: Vec<_> = puzzle.owners[player.side]
+            .iter()
+            .enumerate()
+            .map(|(i, owner)| {
+                let name = self.players.iter().find(|p| p.token == *owner).map(|p| &p.name);
+                json!({
+                    "owner": name, "mine": *owner == player.token,
+                    "editable": self.can_edit(puzzle, player, i), "words": puzzle.template.words[i],
+                })
+            })
+            .collect();
+        Some(json!({ "parts": puzzle.template.parts, "blanks": blanks }))
+    }
+
     fn broadcast(&self) {
         let question = (self.status != Status::Lobby).then(|| &VIEWS[&self.deck[self.round]]);
         // Jawaban hanya dikirim setelah ronde selesai.
         let result = self.result.as_ref().map(|r| {
             json!({
-                "winner": r.winner, "sql": r.sql,
+                "winner": r.winner, "side": r.side, "sql": r.sql,
                 "answer": self.deck[self.round].question().answer,
             })
         });
         let players: Vec<_> = self
             .players
             .iter()
-            .map(|p| json!({ "name": p.name, "score": p.score, "attempts": p.attempts, "online": p.tx.is_some() }))
+            .map(|p| {
+                json!({
+                    "name": p.name, "score": p.score, "attempts": p.attempts,
+                    "side": p.side, "online": p.tx.is_some(),
+                })
+            })
             .collect();
         for (i, p) in self.players.iter().enumerate() {
             send(p.tx.as_ref(), json!({
                 "type": "state", "code": self.code, "you": i, "status": self.status.name(),
-                "maxPlayers": MAX_PLAYERS, "round": self.round + 1, "rounds": self.deck.len(), "players": players,
+                "maxPlayers": MAX_PLAYERS,
+                "round": self.round + 1, "rounds": self.deck.len(), "players": players, "teams": self.teams,
                 "question": question, "result": result, "phase": self.phase,
+                "puzzle": self.puzzle_view(p),
+                "fills": self.puzzle.as_ref().map(|z| Self::fills(z, p.side)),
                 "remainingMs": self.deadline.saturating_duration_since(Instant::now()).as_millis() as u64,
             }));
         }
+    }
+
+    /// Ronde tim membagi pemain secara acak ke dua tim serata mungkin. Selain itu semua bermain sendiri.
+    fn assign_sides(&mut self, teams: bool) {
+        self.teams = teams;
+        let mut order: Vec<usize> = (0..self.players.len()).collect();
+        if teams {
+            order.shuffle(&mut rand::rng());
+        }
+        for (i, p) in order.into_iter().enumerate() {
+            self.players[p].side = if teams { i % 2 } else { i };
+        }
+    }
+
+    fn team_size(&self, side: usize) -> usize {
+        self.players.iter().filter(|p| p.side == side).count()
+    }
+
+    fn back_to_lobby(&mut self) {
+        self.enter(Status::Lobby, Duration::ZERO);
+        self.result = None;
+        self.puzzle = None;
+        self.teams = false;
+        self.players.iter_mut().for_each(|p| p.score = 0);
+    }
+
+    fn new_puzzle(&self) -> Puzzle {
+        let mut rng = rand::rng();
+        let count = if self.teams {
+            // Setiap anggota tim kebagian minimal satu.
+            self.team_size(0).max(self.team_size(1)) + rng.random_range(0..=1)
+        } else {
+            rng.random_range(1..=4)
+        };
+        let template = puzzle::make(self.deck[self.round].question().answer, count, &mut rng);
+        let blanks = template.words.len();
+        let sides = self.players.iter().map(|p| p.side + 1).max().unwrap_or(0);
+        let owners = (0..sides)
+            .map(|side| {
+                let mut members: Vec<&Player> = self.players.iter().filter(|p| p.side == side).collect();
+                members.shuffle(&mut rng);
+                (0..blanks)
+                    .map(|b| members.get(b % members.len().max(1)).map(|p| p.token.clone()).unwrap_or_default())
+                    .collect()
+            })
+            .collect();
+        Puzzle { template, values: vec![vec![String::new(); blanks]; sides], owners }
     }
 }
 
@@ -208,6 +320,15 @@ fn new_deck(seen: &mut HashSet<Pick>) -> Vec<Pick> {
     deck
 }
 
+/// Beberapa ronde acak menjadi soal isian, sisanya menulis query penuh.
+fn new_fill_rounds(rounds: usize) -> Vec<bool> {
+    let mut rng = rand::rng();
+    let count = rng.random_range(2..=4);
+    let mut fill: Vec<bool> = (0..rounds).map(|i| i < count).collect();
+    fill.shuffle(&mut rng);
+    fill
+}
+
 /// Memulai fase baru dan menjadwalkan akhirnya.
 fn enter_phase(app: &Shared, room: &mut Room, status: Status, time: Duration) {
     let phase = room.enter(status, time);
@@ -218,13 +339,15 @@ fn enter_phase(app: &Shared, room: &mut Room, status: Status, time: Duration) {
         let mut rooms = app.rooms();
         let Some(room) = rooms.get_mut(&code).filter(|r| r.phase == phase) else { return };
         match room.status {
-            Status::Playing => end_round(&app, room, None, None),
+            Status::Playing => end_round(&app, room, RoundResult { winner: None, side: None, sql: None }),
             Status::Break if room.round + 1 < room.deck.len() => {
                 room.round += 1;
                 start_round(&app, room);
             }
             Status::Break => {
                 room.enter(Status::Finished, Duration::ZERO);
+                room.teams = false;
+                room.puzzle = None;
                 room.broadcast();
             }
             _ => {}
@@ -235,12 +358,15 @@ fn enter_phase(app: &Shared, room: &mut Room, status: Status, time: Duration) {
 fn start_round(app: &Shared, room: &mut Room) {
     room.result = None;
     room.players.iter_mut().for_each(|p| p.attempts = 0);
+    let fill = room.fill_rounds[room.round];
+    room.assign_sides(fill && room.players.len() >= MIN_FOR_TEAMS);
+    room.puzzle = fill.then(|| room.new_puzzle());
     let time = round_time(room.deck[room.round].question().level);
     enter_phase(app, room, Status::Playing, time);
 }
 
-fn end_round(app: &Shared, room: &mut Room, winner: Option<String>, sql: Option<String>) {
-    room.result = Some(RoundResult { winner, sql });
+fn end_round(app: &Shared, room: &mut Room, result: RoundResult) {
+    room.result = Some(result);
     enter_phase(app, room, Status::Break, BREAK_TIME);
 }
 
@@ -253,7 +379,7 @@ struct Seat {
 
 fn sit(room: &mut Room, name: String, tx: &Tx) -> Seat {
     let token = format!("{:032x}", rand::random::<u128>());
-    room.players.push(Player { token: token.clone(), name, score: 0, attempts: 0, tx: Some(tx.clone()) });
+    room.players.push(Player { token: token.clone(), name, score: 0, attempts: 0, side: 0, tx: Some(tx.clone()) });
     welcome(room, &token, tx)
 }
 
@@ -280,6 +406,9 @@ fn create(app: &App, name: &str, tx: &Tx) -> Result<Seat, &'static str> {
         players: vec![],
         status: Status::Lobby,
         deck: vec![],
+        fill_rounds: vec![],
+        puzzle: None,
+        teams: false,
         round: 0,
         deadline: Instant::now(),
         phase: 0,
@@ -321,22 +450,64 @@ fn start(app: &Shared, seat: &Seat) -> Result<(), &'static str> {
         return Err("Wait for at least one more player.");
     }
     room.deck = new_deck(&mut app.seen.lock().unwrap_or_else(|e| e.into_inner()));
+    room.fill_rounds = new_fill_rounds(room.deck.len());
     room.round = 0;
     room.players.iter_mut().for_each(|p| p.score = 0);
     start_round(app, room);
     Ok(())
 }
 
+fn reopen_lobby(app: &App, seat: &Seat) {
+    let mut rooms = app.rooms();
+    if let Some(room) = rooms.get_mut(&seat.code).filter(|r| r.status == Status::Finished) {
+        room.back_to_lobby();
+        room.broadcast();
+    }
+}
+
+fn fill(app: &App, seat: &Seat, blank: usize, text: &str) -> Result<(), &'static str> {
+    let mut rooms = app.rooms();
+    let Some(room) = rooms.get_mut(&seat.code).filter(|r| r.status == Status::Playing) else { return Ok(()) };
+    let Some(player) = room.players.iter().find(|p| p.token == seat.token) else { return Ok(()) };
+    let Some(puzzle) = room.puzzle.as_ref().filter(|z| blank < z.template.words.len()) else { return Ok(()) };
+    if !room.can_edit(puzzle, player, blank) {
+        return Err("A teammate is filling that blank.");
+    }
+    // Komentar bisa mematikan sisa query, jadi satu orang bisa melewati bagian temannya.
+    if ["--", "/*", ";"].iter().any(|bad| text.contains(bad)) {
+        return Err("Comments and semicolons are not allowed in a blank.");
+    }
+    let side = player.side;
+    let text = text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(MAX_BLANK).collect();
+    room.puzzle.as_mut().unwrap().values[side][blank] = text;
+    let puzzle = room.puzzle.as_ref().unwrap();
+    for p in &room.players {
+        send(p.tx.as_ref(), json!({ "type": "fills", "phase": room.phase, "fills": Room::fills(puzzle, p.side) }));
+    }
+    Ok(())
+}
+
 async fn submit(app: &Shared, seat: &Seat, sql: String, tx: &Tx) {
-    let (phase, question) = {
+    let (phase, pick, sql) = {
         let rooms = app.rooms();
         let Some(room) = rooms.get(&seat.code).filter(|r| r.status == Status::Playing) else { return };
-        (room.phase, room.deck[room.round])
+        let Some(player) = room.players.iter().find(|p| p.token == seat.token) else { return };
+        let sql = match &room.puzzle {
+            Some(puzzle) => {
+                let values = &puzzle.values[player.side];
+                if values.iter().any(|v| v.trim().is_empty()) {
+                    return error(tx, "Fill in every blank first.");
+                }
+                puzzle.template.fill(values)
+            }
+            None => sql,
+        };
+        (room.phase, room.deck[room.round], sql)
     };
     let verdict = {
         let _permit = app.judges.acquire().await;
         let sql = sql.clone();
-        tokio::task::spawn_blocking(move || judge(question, &sql)).await
+        tokio::task::spawn_blocking(move || judge(pick, &sql)).await
     };
     let Ok(verdict) = verdict else { return error(tx, "Checking failed, try again.") };
 
@@ -344,14 +515,23 @@ async fn submit(app: &Shared, seat: &Seat, sql: String, tx: &Tx) {
     let Some(room) = rooms.get_mut(&seat.code).filter(|r| r.phase == phase) else { return };
     let Some(player) = room.players.iter_mut().find(|p| p.token == seat.token) else { return };
     player.attempts += 1;
-    send(Some(tx), json!({ "type": "verdict", "verdict": verdict }));
-    if verdict.correct {
-        player.score += 1;
-        let name = player.name.clone();
-        end_round(app, room, Some(name), Some(sql));
-    } else {
-        room.broadcast();
+    let side = player.side;
+    // Isian dikerjakan bersama, jadi hasilnya untuk satu tim. Query penuh hanya untuk penulisnya.
+    let shared = room.puzzle.is_some();
+    for p in room.players.iter().filter(|p| p.token == seat.token || (shared && p.side == side)) {
+        send(p.tx.as_ref(), json!({ "type": "verdict", "verdict": verdict }));
     }
+    if !verdict.correct {
+        return room.broadcast();
+    }
+    // Di ronde tim, setiap anggota tim yang menang mendapat poin.
+    let mut names = Vec::new();
+    for p in room.players.iter_mut().filter(|p| p.side == side) {
+        p.score += 1;
+        names.push(p.name.as_str());
+    }
+    let winner = names.join(", ");
+    end_round(app, room, RoundResult { winner: Some(winner), side: Some(side), sql: Some(sql) });
 }
 
 fn remove(app: &App, seat: &Seat) {
@@ -367,10 +547,8 @@ fn remove(app: &App, seat: &Seat) {
         return;
     }
     // Pertandingan tetap jalan selama pemainnya masih cukup.
-    if room.players.len() < MIN_PLAYERS {
-        room.enter(Status::Lobby, Duration::ZERO);
-        room.result = None;
-        room.players.iter_mut().for_each(|p| p.score = 0);
+    if room.status == Status::Lobby || room.players.len() < MIN_PLAYERS {
+        room.back_to_lobby();
     }
     room.broadcast();
 }
@@ -459,6 +637,12 @@ async fn connection(mut socket: WebSocket, app: Shared) {
                 last_submit = Some(Instant::now());
                 submit(&app, &s, sql, &tx).await;
             }
+            (ClientMsg::Fill { blank, text }, Some(s)) => {
+                if let Err(e) = fill(&app, &s, blank, &text) {
+                    error(&tx, e);
+                }
+            }
+            (ClientMsg::Lobby, Some(s)) => reopen_lobby(&app, &s),
             (ClientMsg::Leave, Some(s)) => {
                 remove(&app, &s);
                 seat = None;
@@ -515,6 +699,14 @@ mod tests {
             for _ in 0..30 {
                 assert_eq!(new_deck(&mut seen).len(), 6);
             }
+        }
+    }
+
+    #[test]
+    fn some_rounds_are_puzzles_but_never_all() {
+        for _ in 0..100 {
+            let fill = new_fill_rounds(6);
+            assert!((2..=4).contains(&fill.iter().filter(|f| **f).count()));
         }
     }
 }

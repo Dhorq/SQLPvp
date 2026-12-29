@@ -31,6 +31,19 @@ async function client() {
     },
   }
 }
+/** Isi asli setiap bagian kosong, dicocokkan dari query jawaban. */
+function blanksOf(q) {
+  const escape = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')
+  const pattern = q.puzzle.parts.map((p) => (typeof p === 'string' ? escape(p) : '(.+?)')).join('')
+  return answers[q.question.title].match(new RegExp(`^${pattern}$`)).slice(1)
+}
+
+/** Mengirim jawaban benar: mengisi bagian kosong, atau menulis query penuh. */
+function solve(player, st) {
+  if (st.puzzle) blanksOf(st).forEach((text, blank) => player.send({ type: 'fill', blank, text }))
+  player.send({ type: 'submit', sql: answers[st.question.title] })
+}
+
 const state = (status, round) => (m) => m.type === 'state' && m.status === status && (!round || m.round === round)
 const type = (t) => (m) => m.type === t
 
@@ -57,16 +70,21 @@ for (const name of ['Citra', 'Dewa', 'Eka']) {
 const late = await client()
 late.send({ type: 'join', code, name: 'Fajar' })
 assert.match((await late.until(type('error'))).message, /full/)
+// Sisakan 3 pemain: di bawah 4 pemain, soal isian tidak pernah jadi ronde tim.
+for (let i = 0; i < 2; i++) others.pop().send({ type: 'leave' })
+for (const n of [5, 3]) await a.until((m) => m.type === 'state' && m.players.length === n)
 
 a.send({ type: 'start' })
+let puzzles = 0
 for (let round = 1; round <= 6; round++) {
-  const [sa] = await Promise.all([a.until(state('playing', round)), b.until(state('playing', round))])
+  const [sa, sb] = await Promise.all([a.until(state('playing', round)), b.until(state('playing', round))])
   assert.equal(sa.result, null, 'jawaban bocor saat ronde berjalan')
   assert.ok(!JSON.stringify(sa).includes(token), 'token lawan bocor')
 
   if (round === 1) {
     b.send({ type: 'submit', sql: 'DROP TABLE products' })
-    assert.equal((await b.until(type('verdict'))).verdict.correct, false)
+    if (sb.puzzle) assert.match((await b.until(type('error'))).message, /every blank/)
+    else assert.equal((await b.until(type('verdict'))).verdict.correct, false)
     // Koneksi putus lalu kembali di tengah ronde.
     b.ws.close()
     await a.until((m) => m.type === 'state' && !m.players[1].online)
@@ -75,25 +93,28 @@ for (let round = 1; round <= 6; round++) {
     assert.equal((await b.until(state('playing', 1))).you, 1)
     // Satu pemain keluar: pertandingan lanjut, dan tempatnya tidak bisa diisi di tengah jalan.
     others.pop().send({ type: 'leave' })
-    assert.equal((await a.until((m) => m.type === 'state' && m.players.length === 4)).status, 'playing')
+    assert.equal((await a.until((m) => m.type === 'state' && m.players.length === 2)).status, 'playing')
     late.send({ type: 'join', code, name: 'Fajar' })
     assert.match((await late.until(type('error'))).message, /already started/)
   }
 
   // Ridho menang ronde ganjil, Bima ronde genap.
   const winner = round % 2 ? a : b
-  winner.send({ type: 'submit', sql: answers[sa.question.title] })
+  puzzles += sa.puzzle ? 1 : 0
+  assert.equal(sa.teams, false)
+  solve(winner, winner === a ? sa : sb)
   assert.ok((await winner.until(type('verdict'))).verdict.correct, sa.question.title)
   const over = await a.until(state('break', round))
   assert.equal(over.result.winner, round % 2 ? 'Ridho' : 'Bima')
-  console.log(`ronde ${round} ok: ${sa.question.database}, ${sa.question.title}`)
+  console.log(`solo ${round} ok (${sa.puzzle ? 'isian' : 'penuh'}): ${sa.question.database}, ${sa.question.title}`)
 }
+assert.ok(puzzles >= 2 && puzzles <= 4, `${puzzles} ronde isian`)
 const end = await a.until(state('finished'))
-assert.deepEqual(end.players.map((p) => p.score), [3, 3, 0, 0])
+assert.deepEqual(end.players.map((p) => p.score), [3, 3])
 
 b.send({ type: 'start' })
-assert.deepEqual((await a.until(state('playing', 1))).players.map((p) => p.score), [0, 0, 0, 0])
-for (const p of [b, ...others]) p.send({ type: 'leave' })
+assert.deepEqual((await a.until(state('playing', 1))).players.map((p) => p.score), [0, 0])
+b.send({ type: 'leave' })
 assert.equal((await a.until(state('lobby'))).players.length, 1)
-console.log('Semua lolos')
+console.log('Solo lolos')
 process.exit(0)
