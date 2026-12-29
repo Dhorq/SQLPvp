@@ -21,7 +21,16 @@ cd server && cargo test
 cd server && node e2e.mjs     # butuh server yang sedang jalan
 ```
 
-## Deploy
+## Main lewat internet (gratis)
+
+```
+pwsh -ExecutionPolicy Bypass -File .\play.ps1
+```
+
+Skrip ini menampilkan link Cloudflare Tunnel yang bisa dibuka siapa saja. Komputer harus tetap menyala,
+dan link berubah setiap kali skrip dijalankan ulang.
+
+## Deploy (alternatif)
 
 1. Push folder ini ke GitHub.
 2. Render: New > Blueprint, pilih repo. `render.yaml` sudah mengatur sisanya.
