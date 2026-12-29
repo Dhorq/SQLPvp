@@ -1,6 +1,6 @@
 # SQL PvP
 
-Duel SQL dua pemain, 5 ronde. Yang lebih dulu mengirim query benar mendapat poin.
+Duel SQL untuk 2 sampai 5 pemain, 5 level. Level 1 berdurasi 1 menit, level 2 berdurasi 2 menit, dan seterusnya sampai level 5. Yang lebih dulu mengirim query benar mendapat poin.
 
 - `server/`: Rust, Axum, WebSocket. SQL pemain dijalankan di SQLite sementara yang hanya boleh `SELECT`.
 - `web/`: React, Vite, Tailwind, shadcn/ui.

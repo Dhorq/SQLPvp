@@ -16,7 +16,7 @@ use axum::{
     response::Response,
     routing::get,
 };
-use rand::{RngExt, seq::SliceRandom};
+use rand::RngExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, mpsc};
@@ -24,12 +24,13 @@ use tokio::sync::{Semaphore, mpsc};
 use judge::judge;
 use questions::QUESTIONS;
 
-const ROUND_TIME: Duration = Duration::from_secs(180);
 const BREAK_TIME: Duration = Duration::from_secs(10);
 const RECONNECT_TIME: Duration = Duration::from_secs(30);
 const SUBMIT_GAP: Duration = Duration::from_millis(500);
-/// Jumlah soal per tingkat kesulitan dalam satu pertandingan (total 5 ronde).
-const ROUNDS_PER_LEVEL: [(u8, usize); 3] = [(1, 2), (2, 2), (3, 1)];
+/// Satu pertandingan berisi satu soal acak dari setiap level.
+const LEVELS: u8 = 5;
+const MIN_PLAYERS: usize = 2;
+const MAX_PLAYERS: usize = 5;
 const MAX_ROOMS: usize = 500;
 
 static TABLES: LazyLock<Vec<Value>> = LazyLock::new(judge::tables);
@@ -105,6 +106,7 @@ impl Room {
             let q = &QUESTIONS[self.deck[self.round]];
             json!({
                 "title": q.title, "prompt": q.prompt, "level": q.level,
+                "seconds": round_time(q.level).as_secs(),
                 "ordered": q.ordered, "expected": judge::expected(q),
             })
         });
@@ -123,7 +125,7 @@ impl Room {
         for (i, p) in self.players.iter().enumerate() {
             send(p.tx.as_ref(), json!({
                 "type": "state", "code": self.code, "you": i, "status": self.status.name(),
-                "round": self.round + 1, "rounds": self.deck.len(), "players": players,
+                "maxPlayers": MAX_PLAYERS, "round": self.round + 1, "rounds": self.deck.len(), "players": players,
                 "question": question, "result": result, "phase": self.phase,
                 "remainingMs": self.deadline.saturating_duration_since(Instant::now()).as_millis() as u64,
             }));
@@ -155,6 +157,11 @@ fn error(tx: &Tx, message: &str) {
     send(Some(tx), json!({ "type": "error", "message": message }));
 }
 
+/// Level 1 dapat 1 menit, level 2 dapat 2 menit, dan seterusnya.
+fn round_time(level: u8) -> Duration {
+    Duration::from_secs(60 * u64::from(level))
+}
+
 fn new_code() -> String {
     // Tanpa huruf dan angka yang mirip (0/O, 1/I/L).
     const CHARS: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -164,13 +171,12 @@ fn new_code() -> String {
 
 fn new_deck() -> Vec<usize> {
     let mut rng = rand::rng();
-    let mut deck = Vec::new();
-    for (level, count) in ROUNDS_PER_LEVEL {
-        let mut pool: Vec<usize> = (0..QUESTIONS.len()).filter(|&i| QUESTIONS[i].level == level).collect();
-        pool.shuffle(&mut rng);
-        deck.extend(pool.into_iter().take(count));
-    }
-    deck
+    (1..=LEVELS)
+        .map(|level| {
+            let pool: Vec<usize> = (0..QUESTIONS.len()).filter(|&i| QUESTIONS[i].level == level).collect();
+            pool[rng.random_range(0..pool.len())]
+        })
+        .collect()
 }
 
 /// Memulai fase baru dan menjadwalkan akhirnya.
@@ -200,7 +206,8 @@ fn enter_phase(app: &Shared, room: &mut Room, status: Status, time: Duration) {
 fn start_round(app: &Shared, room: &mut Room) {
     room.result = None;
     room.players.iter_mut().for_each(|p| p.attempts = 0);
-    enter_phase(app, room, Status::Playing, ROUND_TIME);
+    let time = round_time(QUESTIONS[room.deck[room.round]].level);
+    enter_phase(app, room, Status::Playing, time);
 }
 
 fn end_round(app: &Shared, room: &mut Room, winner: Option<String>, sql: Option<String>) {
@@ -256,11 +263,14 @@ fn join(app: &App, code: &str, name: &str, tx: &Tx) -> Result<Seat, &'static str
     let name = clean_name(name).ok_or("Enter your name first.")?;
     let mut rooms = app.rooms();
     let room = rooms.get_mut(&code.trim().to_uppercase()).ok_or("Room not found.")?;
-    if room.players.len() >= 2 {
+    if matches!(room.status, Status::Playing | Status::Break) {
+        return Err("This match has already started.");
+    }
+    if room.players.len() >= MAX_PLAYERS {
         return Err("Room is full.");
     }
     if room.players.iter().any(|p| p.name.eq_ignore_ascii_case(&name)) {
-        return Err("Your opponent already uses that name.");
+        return Err("Someone in this room already uses that name.");
     }
     Ok(sit(room, name, tx))
 }
@@ -278,8 +288,8 @@ fn start(app: &Shared, seat: &Seat) -> Result<(), &'static str> {
     if !matches!(room.status, Status::Lobby | Status::Finished) {
         return Ok(());
     }
-    if room.players.iter().filter(|p| p.tx.is_some()).count() < 2 {
-        return Err("Wait for your opponent to join.");
+    if room.players.iter().filter(|p| p.tx.is_some()).count() < MIN_PLAYERS {
+        return Err("Wait for at least one more player.");
     }
     room.deck = new_deck();
     room.round = 0;
@@ -327,9 +337,12 @@ fn remove(app: &App, seat: &Seat) {
         rooms.remove(&seat.code);
         return;
     }
-    room.enter(Status::Lobby, Duration::ZERO);
-    room.result = None;
-    room.players.iter_mut().for_each(|p| p.score = 0);
+    // Pertandingan tetap jalan selama pemainnya masih cukup.
+    if room.players.len() < MIN_PLAYERS {
+        room.enter(Status::Lobby, Duration::ZERO);
+        room.result = None;
+        room.players.iter_mut().for_each(|p| p.score = 0);
+    }
     room.broadcast();
 }
 
@@ -445,4 +458,17 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await.expect("port tidak bisa dipakai");
     println!("Server jalan di http://localhost:{port}");
     axum::serve(listener, router).await.expect("server berhenti");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deck_has_one_question_per_level_with_rising_time() {
+        let levels: Vec<u8> = new_deck().iter().map(|&i| QUESTIONS[i].level).collect();
+        assert_eq!(levels, [1, 2, 3, 4, 5]);
+        let minutes: Vec<u64> = levels.iter().map(|&l| round_time(l).as_secs() / 60).collect();
+        assert_eq!(minutes, [1, 2, 3, 4, 5]);
+    }
 }

@@ -7,10 +7,9 @@ import { SqlCode } from '@/components/SqlCode'
 import { Button } from '@/components/ui/button'
 import { editorTheme } from '@/editor'
 import { cn } from '@/lib/utils'
-import type { Game, NamedTable, Player, Verdict } from '@/useGame'
+import { playerColor, youFirst } from '@/players'
+import type { Game, NamedTable, Verdict } from '@/useGame'
 
-const LEVELS = { 1: 'Easy', 2: 'Medium', 3: 'Hard' }
-const ROUND_SECONDS = 180
 const EASE = [0.22, 1, 0.36, 1] as const
 
 function useSecondsLeft(endsAt: number) {
@@ -22,26 +21,27 @@ function useSecondsLeft(endsAt: number) {
   return Math.max(0, Math.ceil((endsAt - now) / 1000))
 }
 
-function Side({ player, side }: { player: Player; side: 'you' | 'foe' }) {
-  const foe = side === 'foe'
+function Score({ game, index }: { game: Game; index: number }) {
+  const player = game.players[index]
   return (
-    <div className={cn('flex min-w-0 items-center gap-3 sm:gap-4', foe && 'flex-row-reverse text-right')}>
+    <li className="flex min-w-0 flex-col gap-x-3 px-3 py-2 sm:flex-row sm:items-center sm:px-5 sm:py-3">
       <motion.span
         key={player.score}
         initial={{ opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.3, ease: EASE }}
-        className={cn('font-mono text-4xl font-medium tabular-nums sm:text-5xl', foe ? 'text-foe' : 'text-you')}
+        style={{ color: playerColor(game, index) }}
+        className="font-mono text-3xl font-medium tabular-nums sm:text-5xl"
       >
         {player.score}
       </motion.span>
       <div className="min-w-0">
-        <p className="truncate font-medium">{player.name}</p>
+        <p className="truncate text-sm font-medium sm:text-base">{player.name}</p>
         <p className="truncate text-xs text-muted-foreground">
-          {player.online ? `${player.attempts} ${player.attempts === 1 ? 'attempt' : 'attempts'}` : 'Disconnected'}
+          {player.online ? `${player.attempts} ${player.attempts === 1 ? 'try' : 'tries'}` : 'Offline'}
         </p>
       </div>
-    </div>
+    </li>
   )
 }
 
@@ -51,27 +51,33 @@ function Scoreboard({ game, onLeave }: { game: Game; onLeave: () => void }) {
   const urgent = playing && left <= 20
   return (
     <header>
-      <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-4 px-4 py-3 sm:px-6">
-        <Side player={game.players[game.you]} side="you" />
+      <div className="flex flex-col sm:flex-row">
         <div
           role="timer"
-          aria-label={playing ? 'Time left' : 'Next round'}
-          className={cn('text-center font-mono text-2xl font-medium tabular-nums sm:text-4xl', urgent && 'text-clock')}
+          aria-label={playing ? 'Time left' : 'Next level'}
+          className={cn(
+            'flex items-center justify-center border-b py-2 font-mono text-2xl font-medium tabular-nums sm:w-44 sm:shrink-0 sm:border-r sm:border-b-0 sm:text-4xl',
+            urgent && 'text-clock',
+          )}
         >
           {playing ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : left}
         </div>
-        <Side player={game.players[1 - game.you]} side="foe" />
+        <ul aria-label="Scores" className="grid min-w-0 flex-1 auto-cols-fr grid-flow-col divide-x">
+          {youFirst(game).map((i) => (
+            <Score key={game.players[i].name} game={game} index={i} />
+          ))}
+        </ul>
       </div>
       <div className="h-0.5 bg-raised">
         <div
           className={cn('h-full origin-left transition-transform duration-300 ease-linear', urgent ? 'bg-clock' : 'bg-foreground')}
-          style={{ transform: `scaleX(${playing ? Math.min(1, left / ROUND_SECONDS) : 0})` }}
+          style={{ transform: `scaleX(${playing ? Math.min(1, left / game.question!.seconds) : 0})` }}
         />
       </div>
       <div className="flex h-11 items-center justify-between border-b px-4 text-sm sm:px-6">
         <div className="flex items-center gap-3">
           <span className="text-muted-foreground">
-            Round {game.round} of {game.rounds}
+            Level {game.round} of {game.rounds}
           </span>
           <span aria-hidden className="flex gap-1">
             {Array.from({ length: game.rounds }, (_, i) => (
@@ -89,7 +95,8 @@ function Scoreboard({ game, onLeave }: { game: Game; onLeave: () => void }) {
 
 function RoundResult({ game }: { game: Game }) {
   const { winner, sql, answer } = game.result!
-  const mine = winner === game.players[game.you].name
+  const index = game.players.findIndex((p) => p.name === winner)
+  const mine = index === game.you
   const bare = (s: string) => s.replace(/[\s;]+/g, ' ').trim().toLowerCase()
   return (
     <motion.div
@@ -99,7 +106,10 @@ function RoundResult({ game }: { game: Game }) {
       transition={{ duration: 0.3, ease: EASE }}
       className="overflow-hidden rounded-xl border bg-card"
     >
-      <p className={cn('px-5 py-4 text-2xl font-medium tracking-tight', !winner ? 'bg-raised' : mine ? 'bg-you text-ink' : 'bg-foe text-ink')}>
+      <p
+        style={winner ? { backgroundColor: playerColor(game, index) } : undefined}
+        className={cn('px-5 py-4 text-2xl font-medium tracking-tight', winner ? 'text-ink' : 'bg-raised')}
+      >
         {!winner ? 'Time is up, no point' : mine ? 'Your point' : `Point to ${winner}`}
       </p>
       <div className="divide-y">
@@ -166,7 +176,7 @@ export function Arena({ game, tables, verdict, error, pending, onSubmit, onLeave
       <main className="grid min-h-0 flex-1 lg:grid-cols-[minmax(360px,2fr)_3fr] lg:grid-rows-2">
         <section className="min-w-0 p-4 sm:p-6 lg:overflow-y-auto lg:border-r">
           <p className="text-sm text-muted-foreground">
-            {LEVELS[question.level]}, {question.ordered ? 'row order matters' : 'any row order'}
+            {question.seconds / 60} min, {question.ordered ? 'row order matters' : 'any row order'}
           </p>
           <h1 className="mt-1 text-2xl font-medium tracking-tight sm:text-3xl">{question.title}</h1>
           <p className="mt-2 max-w-prose leading-6">{question.prompt}</p>

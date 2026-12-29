@@ -46,9 +46,12 @@
 
 :root {
     color-scheme: dark;
-    /* Merah selalu kamu, biru selalu lawan. */
+    /* Merah selalu kamu, warna lain untuk lawan. */
     --you: #ff6b57;
     --foe: #6c9bff;
+    --foe-2: #3fc9b8;
+    --foe-3: #ee8fc0;
+    --foe-4: #b79bff;
     --clock: #f5c84b;
     --success: #4cc38a;
     --ink: #0f0f10;

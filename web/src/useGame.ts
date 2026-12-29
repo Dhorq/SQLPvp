@@ -8,7 +8,8 @@ export type Player = { name: string; score: number; attempts: number; online: bo
 export type Question = {
   title: string
   prompt: string
-  level: 1 | 2 | 3
+  level: number
+  seconds: number
   ordered: boolean
   expected: Table
 }
@@ -16,6 +17,7 @@ export type Game = {
   code: string
   you: number
   status: 'lobby' | 'playing' | 'break' | 'finished'
+  maxPlayers: number
   round: number
   rounds: number
   players: Player[]

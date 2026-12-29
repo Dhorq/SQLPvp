@@ -39,16 +39,23 @@ assert.match((await a.until(type('error'))).message, /not found/)
 a.send({ type: 'create', name: 'Ridho' })
 const { code } = await a.until(type('joined'))
 a.send({ type: 'start' })
-assert.match((await a.until(type('error'))).message, /Wait for/)
+assert.match((await a.until(type('error'))).message, /at least one more/)
 
 let b = await client()
 b.send({ type: 'join', code, name: 'ridho' })
 assert.match((await b.until(type('error'))).message, /already uses/)
 b.send({ type: 'join', code: code.toLowerCase(), name: 'Bima' })
 const { token } = await b.until(type('joined'))
-const c = await client()
-c.send({ type: 'join', code, name: 'Citra' })
-assert.match((await c.until(type('error'))).message, /full/)
+const others = []
+for (const name of ['Citra', 'Dewa', 'Eka']) {
+  const p = await client()
+  p.send({ type: 'join', code, name })
+  await p.until(type('joined'))
+  others.push(p)
+}
+const late = await client()
+late.send({ type: 'join', code, name: 'Fajar' })
+assert.match((await late.until(type('error'))).message, /full/)
 
 a.send({ type: 'start' })
 for (let round = 1; round <= 5; round++) {
@@ -65,6 +72,11 @@ for (let round = 1; round <= 5; round++) {
     b = await client()
     b.send({ type: 'rejoin', code, token })
     assert.equal((await b.until(state('playing', 1))).you, 1)
+    // Satu pemain keluar: pertandingan lanjut, dan tempatnya tidak bisa diisi di tengah jalan.
+    others.pop().send({ type: 'leave' })
+    assert.equal((await a.until((m) => m.type === 'state' && m.players.length === 4)).status, 'playing')
+    late.send({ type: 'join', code, name: 'Fajar' })
+    assert.match((await late.until(type('error'))).message, /already started/)
   }
 
   // Ridho menang ronde ganjil, Bima ronde genap.
@@ -76,11 +88,11 @@ for (let round = 1; round <= 5; round++) {
   console.log(`ronde ${round} ok: ${sa.question.title}`)
 }
 const end = await a.until(state('finished'))
-assert.deepEqual(end.players.map((p) => p.score), [3, 2])
+assert.deepEqual(end.players.map((p) => p.score), [3, 2, 0, 0])
 
 b.send({ type: 'start' })
-assert.deepEqual((await a.until(state('playing', 1))).players.map((p) => p.score), [0, 0])
-b.send({ type: 'leave' })
+assert.deepEqual((await a.until(state('playing', 1))).players.map((p) => p.score), [0, 0, 0, 0])
+for (const p of [b, ...others]) p.send({ type: 'leave' })
 assert.equal((await a.until(state('lobby'))).players.length, 1)
 console.log('Semua lolos')
 process.exit(0)

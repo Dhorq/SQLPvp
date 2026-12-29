@@ -1,45 +1,48 @@
 import { motion } from 'motion/react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { playerColor, youFirst } from '@/players'
 import type { Game } from '@/useGame'
 
 type Props = { game: Game; busy: boolean; onRematch: () => void; onLeave: () => void }
 
 export function Finish({ game, busy, onRematch, onLeave }: Props) {
-  const me = game.players[game.you]
-  const foe = game.players[1 - game.you]
-  const diff = me.score - foe.score
+  const { players, you } = game
+  const best = Math.max(...players.map((p) => p.score))
+  const winners = players.filter((p) => p.score === best)
+  const ranking = youFirst(game).sort((a, b) => players[b].score - players[a].score)
+  const ready = players.filter((p) => p.online).length >= 2
   return (
-    <main className="mx-auto flex min-h-dvh max-w-4xl flex-col justify-center gap-8 px-5 py-12">
+    <main className="mx-auto flex min-h-dvh max-w-5xl flex-col justify-center gap-8 px-5 py-12">
       <h1 className="text-4xl font-medium tracking-tight break-words sm:text-6xl">
-        {diff > 0 ? 'You win' : diff < 0 ? `${foe.name} wins` : 'Draw'}
+        {winners.length > 1 ? 'Draw' : winners[0] === players[you] ? 'You win' : `${winners[0].name} wins`}
       </h1>
-      <motion.div
+      <motion.ol
         initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
-        className="grid grid-cols-2 overflow-hidden rounded-2xl border bg-card"
+        className="grid divide-y overflow-hidden rounded-2xl border bg-card sm:auto-cols-fr sm:grid-flow-col sm:divide-x sm:divide-y-0"
       >
-        {[me, foe].map((p, i) => {
-          const won = i === 0 ? diff > 0 : diff < 0
+        {ranking.map((i) => {
+          const won = players[i].score === best && best > 0
+          const color = playerColor(game, i)
           return (
-            <div
-              key={i}
-              className={cn(
-                'min-w-0 p-5 sm:p-8',
-                i === 1 && 'border-l',
-                won ? (i === 0 ? 'bg-you text-ink' : 'bg-foe text-ink') : i === 0 ? 'text-you' : 'text-foe',
-              )}
+            <li
+              key={players[i].name}
+              style={won ? { backgroundColor: color } : { color }}
+              className={cn('flex min-w-0 items-center justify-between gap-4 px-5 py-4 sm:block sm:p-6', won && 'text-ink')}
             >
-              <p className="truncate text-lg font-medium">{p.name}</p>
-              <p className="mt-6 font-mono text-8xl leading-none font-medium tabular-nums sm:text-[180px]">{p.score}</p>
-            </div>
+              <p className="truncate text-lg font-medium">{players[i].name}</p>
+              <p className="font-mono text-5xl leading-none font-medium tabular-nums sm:mt-8 sm:text-[128px]">
+                {players[i].score}
+              </p>
+            </li>
           )
         })}
-      </motion.div>
+      </motion.ol>
       <div className="flex gap-3">
-        <Button onClick={onRematch} disabled={busy || !foe.online} className="h-12 px-8 text-base">
-          {foe.online ? 'Play again' : 'Opponent disconnected'}
+        <Button onClick={onRematch} disabled={busy || !ready} className="h-12 px-8 text-base">
+          {ready ? 'Play again' : 'Waiting for players'}
         </Button>
         <Button variant="ghost" onClick={onLeave} className="h-12 px-5">
           Leave

@@ -3,7 +3,7 @@
 pub struct Question {
     pub title: &'static str,
     pub prompt: &'static str,
-    /// 1 = mudah, 2 = sedang, 3 = sulit
+    /// 1 (paling mudah) sampai 5. Juga menentukan lama waktunya dalam menit.
     pub level: u8,
     /// Urutan baris ikut dinilai.
     pub ordered: bool,
@@ -60,14 +60,14 @@ pub const QUESTIONS: &[Question] = &[
     Question {
         title: "Top three prices",
         prompt: "Show the name and price of the 3 most expensive products, most expensive first.",
-        level: 1,
+        level: 2,
         ordered: true,
         answer: "SELECT name, price FROM products ORDER BY price DESC LIMIT 3",
     },
     Question {
         title: "Status count",
         prompt: "Show each order status and how many orders have it.",
-        level: 1,
+        level: 2,
         ordered: false,
         answer: "SELECT status, COUNT(*) FROM orders GROUP BY status",
     },
@@ -81,49 +81,49 @@ pub const QUESTIONS: &[Question] = &[
     Question {
         title: "Never ordered",
         prompt: "List the names of customers who have never placed an order.",
-        level: 2,
+        level: 3,
         ordered: false,
         answer: "SELECT name FROM customers WHERE id NOT IN (SELECT customer_id FROM orders)",
     },
     Question {
         title: "Busy cities",
         prompt: "Show cities with at least 3 customers, along with their customer count.",
-        level: 2,
+        level: 3,
         ordered: false,
         answer: "SELECT city, COUNT(*) FROM customers GROUP BY city HAVING COUNT(*) >= 3",
     },
     Question {
         title: "Units sold",
         prompt: "Show each product name and its total units sold, counting only 'completed' orders. Leave out products with no sales.",
-        level: 2,
+        level: 4,
         ordered: false,
         answer: "SELECT p.name, SUM(i.quantity) FROM order_items i JOIN products p ON p.id = i.product_id JOIN orders o ON o.id = i.order_id WHERE o.status = 'completed' GROUP BY p.id",
     },
     Question {
         title: "Order value",
         prompt: "Show the order id and total value (price x quantity) of every order, highest total first. Break ties by lowest id.",
-        level: 2,
+        level: 4,
         ordered: true,
         answer: "SELECT i.order_id, SUM(p.price * i.quantity) AS total FROM order_items i JOIN products p ON p.id = i.product_id GROUP BY i.order_id ORDER BY total DESC, i.order_id",
     },
     Question {
         title: "Big spenders",
         prompt: "Show the name and total spending of each customer from 'completed' orders, but only those who spent more than the average total of those customers.",
-        level: 3,
+        level: 5,
         ordered: false,
         answer: "WITH t AS (SELECT c.id, c.name, SUM(p.price * i.quantity) AS total FROM customers c JOIN orders o ON o.customer_id = c.id JOIN order_items i ON i.order_id = o.id JOIN products p ON p.id = i.product_id WHERE o.status = 'completed' GROUP BY c.id) SELECT name, total FROM t WHERE total > (SELECT AVG(total) FROM t)",
     },
     Question {
         title: "Category champions",
         prompt: "For each category, show the category, name, and price of its most expensive product.",
-        level: 3,
+        level: 5,
         ordered: false,
         answer: "SELECT category, name, price FROM (SELECT *, RANK() OVER (PARTITION BY category ORDER BY price DESC) AS r FROM products) WHERE r = 1",
     },
     Question {
         title: "Running revenue",
         prompt: "Show the month (format YYYY-MM), that month's revenue, and the cumulative revenue up to that month. Only 'completed' orders, oldest month first.",
-        level: 3,
+        level: 5,
         ordered: true,
         answer: "WITH m AS (SELECT strftime('%Y-%m', o.order_date) AS month, SUM(p.price * i.quantity) AS revenue FROM orders o JOIN order_items i ON i.order_id = o.id JOIN products p ON p.id = i.product_id WHERE o.status = 'completed' GROUP BY month) SELECT month, revenue, SUM(revenue) OVER (ORDER BY month) FROM m ORDER BY month",
     },

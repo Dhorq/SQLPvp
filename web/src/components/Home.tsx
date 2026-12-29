@@ -33,10 +33,10 @@ export function Home({ busy, onCreate, onJoin }: Props) {
       <main className="grid flex-1 items-center gap-12 pt-8 pb-16 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] lg:gap-16 lg:pt-0">
         <div>
           <h1 className="text-[40px] leading-[1.04] font-medium tracking-[-0.03em] text-balance sm:text-6xl">
-            Outquery your friend in SQL
+            Outquery your friends in SQL
           </h1>
           <p className="mt-5 max-w-md text-lg leading-7 text-muted-foreground">
-            Five rounds, three minutes each. The first correct query takes the point.
+            Five levels, from one minute up to five. The first correct query takes each point.
           </p>
           <form onSubmit={submit} className="mt-10 max-w-md">
             <div className="grid gap-4 sm:grid-cols-[1fr_160px]">
@@ -68,7 +68,7 @@ export function Home({ busy, onCreate, onJoin }: Props) {
               {code.trim() ? 'Join room' : 'Create room'}
             </Button>
             <p id="code-hint" className="mt-3 text-sm text-muted-foreground">
-              Leave the code empty to create a new room
+              Leave the code empty to create a room for 2 to 5 players
             </p>
           </form>
         </div>

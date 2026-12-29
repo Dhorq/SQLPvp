@@ -1,25 +1,15 @@
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
-import { cn } from '@/lib/utils'
+import { playerColor, youFirst } from '@/players'
 import type { Game } from '@/useGame'
 
 type Props = { game: Game; busy: boolean; onStart: () => void; onLeave: () => void }
 
-function Seat({ name, note, side }: { name?: string; note: string; side: 'you' | 'foe' }) {
-  return (
-    <div className={cn('min-w-0 p-6', side === 'foe' && 'border-t sm:border-t-0 sm:border-l')}>
-      <p className={cn('truncate text-3xl font-medium tracking-tight', !name ? 'text-muted-foreground' : side === 'you' ? 'text-you' : 'text-foe')}>
-        {name ?? 'Empty'}
-      </p>
-      <p className="mt-1 text-sm text-muted-foreground">{note}</p>
-    </div>
-  )
-}
-
 export function Lobby({ game, busy, onStart, onLeave }: Props) {
   const [copied, setCopied] = useState(false)
   const link = `${location.origin}/?room=${game.code}`
-  const foe = game.players[1 - game.you]
+  const open = game.maxPlayers - game.players.length
+  const ready = game.players.filter((p) => p.online).length >= 2
 
   async function copy() {
     try {
@@ -49,17 +39,32 @@ export function Lobby({ game, busy, onStart, onLeave }: Props) {
         {copied ? 'Link copied' : 'Copy invite link'}
       </Button>
 
-      <div className="mt-10 grid overflow-hidden rounded-xl border bg-card sm:grid-cols-2">
-        <Seat side="you" name={game.players[game.you].name} note="You" />
-        <Seat
-          side="foe"
-          name={foe?.name}
-          note={!foe ? 'Waiting for your opponent' : foe.online ? 'Ready' : 'Disconnected'}
-        />
-      </div>
+      <h2 className="mt-10 text-sm text-muted-foreground">
+        Players, {game.players.length} of {game.maxPlayers}
+      </h2>
+      <ul className="mt-3 divide-y rounded-xl border bg-card">
+        {youFirst(game).map((i) => {
+          const player = game.players[i]
+          return (
+            <li key={player.name} className="flex h-14 items-center justify-between gap-4 px-5">
+              <span className="truncate text-xl font-medium" style={{ color: playerColor(game, i) }}>
+                {player.name}
+              </span>
+              <span className="shrink-0 text-sm text-muted-foreground">
+                {i === game.you ? 'You' : player.online ? 'Ready' : 'Disconnected'}
+              </span>
+            </li>
+          )
+        })}
+        {open > 0 && (
+          <li className="flex h-14 items-center px-5 text-sm text-muted-foreground">
+            {ready ? `Room for ${open} more` : 'Waiting for at least one more player'}
+          </li>
+        )}
+      </ul>
 
       <div className="mt-4 flex gap-3">
-        <Button onClick={onStart} disabled={busy || !foe?.online} className="h-12 flex-1 text-base">
+        <Button onClick={onStart} disabled={busy || !ready} className="h-12 flex-1 text-base">
           Start duel
         </Button>
         <Button variant="ghost" onClick={onLeave} className="h-12 px-5">
